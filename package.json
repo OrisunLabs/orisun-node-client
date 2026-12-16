@@ -8,8 +8,7 @@
     "build": "rm -rf dist && tsc && mkdir -p dist/protos/ && cp protos/eventstore.proto dist/protos/ && cp protos/admin.proto dist/protos/",
     "dev": "ts-node src/index.ts",
     "test": "jest",
-    "example": "ts-node examples/basic-usage.ts",
-    "generate-proto": "grpc_tools_node_protoc --js_out=import_style=commonjs,binary:./src/generated --grpc_out=generate_package_definition:./src/generated --ts_out=generate_package_definition:./src/generated -I protos protos/eventstore.proto protos/admin.proto"
+    "example": "ts-node examples/basic-usage.ts"
   },
   "keywords": [
     "eventstore",
@@ -29,15 +28,11 @@
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.10.6",
-    "@grpc/proto-loader": "^0.7.10",
-    "google-protobuf": "^3.21.2"
+    "@grpc/proto-loader": "^0.7.10"
   },
   "devDependencies": {
-    "@types/google-protobuf": "^3.15.12",
     "@types/jest": "^29.5.14",
     "@types/node": "^20.11.30",
-    "grpc_tools_node_protoc_ts": "^5.3.3",
-    "grpc-tools": "^1.12.4",
     "jest": "^29.7.0",
     "ts-jest": "^29.1.2",
     "ts-node": "^10.9.2",
