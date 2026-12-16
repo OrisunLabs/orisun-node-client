@@ -106,7 +106,6 @@ async function customLoggerExample() {
         query: testQuery
       }],
       events: [{
-        eventId: `event-${Date.now()}`,
         eventType: 'TestEvent',
         data: { testId, message: 'Testing custom logger' },
         metadata: { source: 'custom-logger-example' }

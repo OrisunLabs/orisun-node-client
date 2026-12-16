@@ -28,7 +28,6 @@ async function testTokenCaching() {
             consistency: [],
             events: [
                 {
-                    eventId: randomUUID(),
                     eventType: 'TokenTestEvent',
                     data: { message: 'Testing token caching', timestamp: new Date().toISOString() },
                     metadata: { source: 'integration-test' }

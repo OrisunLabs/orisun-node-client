@@ -1,6 +1,5 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-const crypto_1 = require("crypto");
 const src_1 = require("../src");
 async function testTokenCaching() {
     console.log('🧪 Testing token caching with real gRPC server...\n');
@@ -30,7 +29,6 @@ async function testTokenCaching() {
             consistency: [],
             events: [
                 {
-                    eventId: (0, crypto_1.randomUUID)(),
                     eventType: 'TokenTestEvent',
                     data: { message: 'Testing token caching', timestamp: new Date().toISOString() },
                     metadata: { source: 'integration-test' }

@@ -130,7 +130,6 @@ const write = await client.saveEvents({
     subsetQuery: { criteria: [accountRootCriteria] }
   },
   events: [{
-    eventId: accountOpenedId,
     eventType: 'AccountOpened',
     data: { accountOpenedId, balance: 0 }
   }]
@@ -206,7 +205,6 @@ name returns `ALREADY_EXISTS`. Placement is backend-specific:
 
 - PostgreSQL: `{ backend: 'postgres', namespace: '<schema>' }`
 - SQLite: `{ backend: 'sqlite', namespace: '<boundary-name>' }`
-- FoundationDB: `{ backend: 'foundationdb', namespace: '<ORISUN_FDB_ROOT>' }`
 
 Failed provisioning is reported through `status === BoundaryStatus.FAILED` and
 `lastError`. The server retries failed definitions independently.
@@ -278,7 +276,6 @@ const result = await client.saveEvents({
   },
   events: [
     {
-      eventId: 'order-456-shipped',
       eventType: 'OrderShipped',
       data: { order_id: 'order-456', customer_id: 'c-1', tracking_number: 'TRK123' },
       metadata: { source: 'shipping-service' }
@@ -399,7 +396,6 @@ client.close();
 
 ```typescript
 interface Event {
-  eventId: string;
   eventType: string;
   data: any;
   metadata?: Record<string, any>;
@@ -408,7 +404,6 @@ interface Event {
 }
 
 interface EventToSave {
-  eventId: string;
   eventType: string;
   data: any;
   metadata?: Record<string, any>;
@@ -509,7 +504,6 @@ class AccountLedger {
         subsetQuery: rootQuery
       },
       events: [{
-        eventId: accountOpenedId,
         eventType: 'AccountOpened',
         data: { accountOpenedId, balance: 0 }
       }]
@@ -537,7 +531,6 @@ class AccountLedger {
         subsetQuery: query
       },
       events: [{
-        eventId: moneyDebitedId,
         eventType: 'MoneyDebited',
         data: {
           moneyDebitedId,
@@ -630,7 +623,6 @@ try {
       }
     },
     events: [{
-      eventId: '018f2d5e-2003-7000-8000-000000000003',
       eventType: 'MoneyDebited',
       data: {
         moneyDebitedId: '018f2d5e-2003-7000-8000-000000000003',
@@ -667,14 +659,6 @@ npm run example
 
 ```bash
 npm test
-```
-
-### Generating Protocol Buffers
-
-If you need to regenerate the protocol buffer definitions:
-
-```bash
-npm run generate-proto
 ```
 
 ## License

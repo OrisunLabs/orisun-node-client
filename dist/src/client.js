@@ -65,7 +65,6 @@ var StorageBackend;
     StorageBackend["UNSPECIFIED"] = "STORAGE_BACKEND_UNSPECIFIED";
     StorageBackend["POSTGRES"] = "STORAGE_BACKEND_POSTGRES";
     StorageBackend["SQLITE"] = "STORAGE_BACKEND_SQLITE";
-    StorageBackend["FOUNDATIONDB"] = "STORAGE_BACKEND_FOUNDATIONDB";
 })(StorageBackend || (exports.StorageBackend = StorageBackend = {}));
 var ServerCapability;
 (function (ServerCapability) {
@@ -260,7 +259,6 @@ class EventStoreClient {
         try {
             return {
                 writeId: event.write_id || '',
-                eventId: event.event_id,
                 eventType: event.event_type,
                 data: JSON.parse(event.data),
                 metadata: JSON.parse(event.metadata || '{}'),
@@ -272,7 +270,6 @@ class EventStoreClient {
             this.logger.error(`Failed to parse event data or metadata: ${parseError.message}`);
             return {
                 writeId: event.write_id || '',
-                eventId: event.event_id,
                 eventType: event.event_type,
                 data: event.data,
                 metadata: event.metadata || '{}',
@@ -295,9 +292,6 @@ class EventStoreClient {
             throw new Error('At least one event is required');
         }
         request.events.forEach((event, index) => {
-            if (!event.eventId) {
-                throw new Error(`Event at index ${index} is missing eventId`);
-            }
             if (!event.eventType) {
                 throw new Error(`Event at index ${index} is missing eventType`);
             }
@@ -308,7 +302,6 @@ class EventStoreClient {
     }
     grpcEvents(events) {
         return events.map(event => ({
-            event_id: event.eventId,
             event_type: event.eventType,
             data: JSON.stringify(event.data),
             metadata: JSON.stringify(event.metadata || {})
@@ -535,7 +528,7 @@ class EventStoreClient {
             return {
                 results: (response.results || []).map((result) => ({
                     criterion: result.criterion,
-                    event: result.event && result.event.event_id ? this.mapEvent(result.event) : undefined
+                    event: result.event ? this.mapEvent(result.event) : undefined
                 })),
                 contextPosition: {
                     commitPosition: positionValue(response.context_position?.commit_position || '-1'),
@@ -616,7 +609,6 @@ class EventStoreClient {
                     try {
                         const parsedEvent = {
                             writeId: event.write_id || '',
-                            eventId: event.event_id,
                             eventType: event.event_type,
                             data: JSON.parse(event.data),
                             metadata: JSON.parse(event.metadata || '{}'),
@@ -635,8 +627,11 @@ class EventStoreClient {
                         const enhancedError = new Error(`Failed to parse event: ${parseError.message}`);
                         enhancedError.stack = parseError.stack;
                         enhancedError.originalError = parseError;
-                        enhancedError.eventId = event.eventId;
-                        enhancedError.eventType = event.eventType;
+                        enhancedError.eventType = event.event_type;
+                        enhancedError.position = {
+                            commitPosition: positionValue(event.position?.commit_position || '0'),
+                            preparePosition: positionValue(event.position?.prepare_position || '0')
+                        };
                         if (onError) {
                             onError(enhancedError);
                         }

@@ -30,13 +30,13 @@ async function main() {
         boundary: 'demo-tenant'
       },
       async (event: Event) => {
-        console.log(`📨 Received event: ${event.eventType} (ID: ${event.eventId})`);
+        console.log(`📨 Received event: ${event.eventType}`);
         console.log(`   Position: ${event.position.commitPosition}/${event.position.preparePosition}`);
         console.log(`   Data:`, event.data);
         
         // Simulate some async processing
         await new Promise(resolve => setTimeout(resolve, 100));
-        console.log(`✅ Processed event: ${event.eventId}`);
+        console.log(`✅ Processed event at ${event.position.commitPosition}/${event.position.preparePosition}`);
       },
       (error: Error) => {
         console.error('❌ Subscription error:', error.message);
