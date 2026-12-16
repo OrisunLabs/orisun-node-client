@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto';
 import { EventStoreClient, EventToSave, WriteResult, Query } from '../src';
 
 /**
@@ -59,7 +58,6 @@ async function integrationExample() {
     // Create some events for an order processing scenario
     const orderEvents: EventToSave[] = [
       {
-        eventId: randomUUID(),
         eventType: 'OrderCreated',
         data: {
           orderId,
@@ -77,7 +75,6 @@ async function integrationExample() {
         }
       },
       {
-        eventId: randomUUID(),
         eventType: 'PaymentProcessed',
         data: {
           orderId,
@@ -92,7 +89,6 @@ async function integrationExample() {
         }
       },
       {
-        eventId: randomUUID(),
         eventType: 'OrderShipped',
         data: {
           orderId,
@@ -132,7 +128,6 @@ async function integrationExample() {
     console.log(`📋 Retrieved ${retrievedEvents.length} events:`);
     retrievedEvents.forEach((event, index) => {
       console.log(`\n  Event ${index + 1}:`);
-      console.log(`    ID: ${event.eventId}`);
       console.log(`    Type: ${event.eventType}`);
       console.log(`    Position: ${event.position.commitPosition}/${event.position.preparePosition}`);
       console.log(`    Data:`, JSON.stringify(event.data, null, 6));
@@ -175,7 +170,6 @@ async function integrationExample() {
           query: orderQuery
         }],
         events: [{
-          eventId: randomUUID(),
           eventType: 'OrderDelivered',
           data: {
             orderId,

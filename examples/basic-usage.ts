@@ -47,7 +47,6 @@ async function basicUsageExample() {
 
         const events = [
             {
-                eventId: crypto.randomUUID(),
                 eventType: 'UserCreated',
                 data: {
                     userId,
@@ -60,7 +59,6 @@ async function basicUsageExample() {
                 }
             },
             {
-                eventId: crypto.randomUUID(),
                 eventType: 'UserEmailUpdated',
                 data: {
                     userId,
@@ -107,7 +105,6 @@ async function basicUsageExample() {
         console.log(`Retrieved ${retrievedEvents.length} events:`);
         retrievedEvents.forEach((event, index) => {
             console.log(`Event ${index + 1}:`, {
-                eventId: event.eventId,
                 eventType: event.eventType,
                 data: event.data,
                 position: event.position,
@@ -125,7 +122,6 @@ async function basicUsageExample() {
             },
             async (event: Event) => {
                 console.log('Received event:', {
-                    eventId: event.eventId,
                     eventType: event.eventType,
                     data: event.data,
                     position: event.position

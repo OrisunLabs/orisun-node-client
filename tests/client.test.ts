@@ -73,7 +73,6 @@ beforeEach(() => {
             callback(null, {
                 events: [
                     {
-                        event_id: 'test-event-1',
                         event_type: 'TestEvent',
                         data: JSON.stringify({ test: 'data' }),
                         metadata: JSON.stringify({ source: 'test' }),
@@ -99,7 +98,6 @@ beforeEach(() => {
                 {
                     criterion: request.criteria[0],
                     event: {
-                        event_id: 'acct-1-balance',
                         event_type: 'MoneyCredited',
                         data: JSON.stringify({ account_id: 'acct-1', balance: 100 }),
                         metadata: JSON.stringify({ source: 'test' }),
@@ -254,7 +252,6 @@ describe('EventStoreClient', () => {
                 consistency: [],
                 events: [
                     {
-                        eventId: 'test-event-1',
                         eventType: 'TestEvent',
                         data: { test: 'data' },
                         metadata: { source: 'test' }
@@ -286,7 +283,6 @@ describe('EventStoreClient', () => {
                 ],
                 events: [
                     {
-                        eventId: 'test-event-1',
                         eventType: 'TestEvent',
                         data: { test: 'data' },
                         metadata: { source: 'test' }
@@ -309,16 +305,22 @@ describe('EventStoreClient', () => {
         it('keeps the client shape and sends one canonical observation', async () => {
             const query = {criteria: [{tags: [{key: 'amount', value: '10', operator: 'gte'}]}]};
             const position = {commitPosition: 7, preparePosition: 3};
-            await client.saveEvents({boundary: 'orders', events: [{eventId: 'one', eventType: 'Created', data: {amount: 10}}],
+            await client.saveEvents({boundary: 'orders', events: [{eventType: 'Created', data: {amount: 10}}],
                 query: {subsetQuery: query, expectedPosition: position}});
             expect(mockSaveEventsV2).toHaveBeenLastCalledWith(expect.objectContaining({
                 boundary: 'orders', consistency: [{query, position: {commit_position: 7, prepare_position: 3}}]
             }), expect.any(Object), expect.any(Function));
         });
         it('keeps an absent query as an unconditional append', async () => {
-            await client.saveEvents({boundary: 'orders', events: [{eventId: 'two', eventType: 'Created', data: {}}],
+            await client.saveEvents({boundary: 'orders', events: [{eventType: 'Created', data: {}}],
                 query: {expectedPosition: {commitPosition: 7, preparePosition: 3}}});
             expect(mockSaveEventsV2).toHaveBeenLastCalledWith(expect.objectContaining({consistency: []}), expect.any(Object), expect.any(Function));
+        });
+        it('sends each event as type, data and metadata only', async () => {
+            await client.saveEventsV2({boundary: 'orders', events: [{eventType: 'Created', data: {orderId: 'o-1'}}]});
+            expect(mockSaveEventsV2.mock.calls[mockSaveEventsV2.mock.calls.length - 1][0].events).toEqual([
+                {event_type: 'Created', data: JSON.stringify({orderId: 'o-1'}), metadata: '{}'}
+            ]);
         });
     });
     describe('saveEventsV2', () => {
@@ -340,7 +342,7 @@ describe('EventStoreClient', () => {
             ];
             const result = await client.saveEventsV2({
                 boundary: 'shipping',
-                events: [{ eventId: 'event-1', eventType: 'ShipmentDispatched', data: { shipmentId: 'shipment-9' } }],
+                events: [{ eventType: 'ShipmentDispatched', data: { shipmentId: 'shipment-9' } }],
                 consistency
             });
             expect(result.logPosition).toEqual({ commitPosition: 124, preparePosition: 124 });
@@ -361,7 +363,7 @@ describe('EventStoreClient', () => {
         it('rejects an incomplete observation', async () => {
             await expect(client.saveEventsV2({
                 boundary: 'shipping',
-                events: [{ eventId: 'event-1', eventType: 'ShipmentDispatched', data: {} }],
+                events: [{ eventType: 'ShipmentDispatched', data: {} }],
                 consistency: [{ query: { criteria: [] }, position: { commitPosition: -1, preparePosition: -1 } }]
             })).rejects.toThrow('must include at least one criterion');
         });
@@ -378,7 +380,6 @@ describe('EventStoreClient', () => {
             expect(events).toHaveLength(1);
             expect(events[0]).toEqual({
                 writeId: '',
-                eventId: 'test-event-1',
                 eventType: 'TestEvent',
                 data: { test: 'data' },
                 metadata: { source: 'test' },
@@ -409,7 +410,7 @@ describe('EventStoreClient', () => {
                 callback(null, { write_id: writeId, log_position: { commit_position: large, prepare_position: '7' } });
             });
             const saved = await client.saveEventsV2({ boundary: 'orders', events: [
-                    { eventId: 'e1', eventType: 'Created', data: { eventType: 'application value' } }
+                    { eventType: 'Created', data: { eventType: 'application value' } }
                 ] });
             expect(saved).toEqual({ writeId, logPosition: { commitPosition: large, preparePosition: 7 } });
             mockGetWriteContext.mockImplementation((request, metadata, callback) => {
@@ -421,11 +422,11 @@ describe('EventStoreClient', () => {
             expect(context).toEqual({ writeId, consistency: [{ query, position: saved.logPosition }] });
             expect(mockGetWriteContext).toHaveBeenLastCalledWith({ boundary: 'orders', write_id: writeId }, expect.any(Object), expect.any(Function));
             await client.saveEventsV2({ boundary: 'orders', events: [
-                    { eventId: 'e2', eventType: 'Updated', data: {} }
+                    { eventType: 'Updated', data: {} }
                 ], consistency: context.consistency });
             expect(mockSaveEventsV2.mock.calls[mockSaveEventsV2.mock.calls.length - 1][0].consistency[0].position.commit_position).toBe(large);
             mockGetEvents.mockImplementation((request, metadata, callback) => {
-                callback(null, { events: [{ event_id: 'e1', write_id: writeId, event_type: 'Created',
+                callback(null, { events: [{ write_id: writeId, event_type: 'Created',
                             data: '{"nested":{"__user":1}}', position: { commit_position: large, prepare_position: '7' } }] });
             });
             const [event] = await client.getEvents({ boundary: 'orders', count: 1 });
@@ -434,7 +435,7 @@ describe('EventStoreClient', () => {
             expect(event.data).toEqual({ nested: { __user: 1 } });
         });
         it('preserves write IDs and large positions in subscriptions and latest reads', async () => {
-            const raw = { write_id: '9007199254740993:2', event_id: 'e1', event_type: 'Created',
+            const raw = { write_id: '9007199254740993:2', event_type: 'Created',
                 data: '{}', position: { commit_position: '9007199254740993', prepare_position: '2' } };
             mockGetLatestByCriteria.mockImplementation((request, metadata, callback) => callback(null, {
                 results: [{ criterion: request.criteria[0], event: raw }], context_position: raw.position
@@ -485,7 +486,6 @@ describe('EventStoreClient', () => {
             expect(response.results).toHaveLength(2);
             expect(response.results[0].event).toEqual({
                 writeId: '',
-                eventId: 'acct-1-balance',
                 eventType: 'MoneyCredited',
                 data: { account_id: 'acct-1', balance: 100 },
                 metadata: { source: 'test' },
@@ -648,7 +648,6 @@ describe('EventStoreClient', () => {
                 consistency: [],
                 events: [
                     {
-                        eventId: 'test-event-1',
                         eventType: 'TestEvent',
                         data: { test: 'data' },
                         metadata: { source: 'test' }
@@ -692,7 +691,6 @@ describe('EventStoreClient', () => {
                 callback(null, {
                     events: [
                         {
-                            event_id: 'test-event-1',
                             event_type: 'TestEvent',
                             data: JSON.stringify({ test: 'data' }),
                             metadata: JSON.stringify({ source: 'test' }),
@@ -783,7 +781,6 @@ describe('EventStoreClient', () => {
                 consistency: [],
                 events: [
                     {
-                        eventId: 'test-event-1',
                         eventType: 'TestEvent',
                         data: { test: 'data' },
                         metadata: { source: 'test' }

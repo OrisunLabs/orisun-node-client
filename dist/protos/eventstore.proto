@@ -34,14 +34,16 @@ message Query {
 }
 
 message EventToSave {
-  string event_id = 1;
+  reserved 1;
+  reserved "event_id";
   string event_type = 2;
   string data = 3;
   string metadata = 4;
 }
 
 message Event {
-  string event_id = 1;
+  reserved 1;
+  reserved "event_id";
   string event_type = 2;
   string data = 3;
   string metadata = 4;

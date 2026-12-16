@@ -2,7 +2,6 @@ import * as grpc from '@grpc/grpc-js';
 export interface Event {
     /** Empty for historical events without a recorded write context. */
     writeId: string;
-    eventId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
@@ -10,7 +9,6 @@ export interface Event {
     dateCreated: string;
 }
 export interface EventToSave {
-    eventId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;

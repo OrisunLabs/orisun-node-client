@@ -7,7 +7,6 @@ import * as path from 'path';
 export interface Event {
     /** Empty for historical events without a recorded write context. */
     writeId: string;
-    eventId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
@@ -16,7 +15,6 @@ export interface Event {
 }
 
 export interface EventToSave {
-    eventId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
@@ -500,7 +498,6 @@ export class EventStoreClient {
         try {
             return {
                 writeId: event.write_id || '',
-                eventId: event.event_id,
                 eventType: event.event_type,
                 data: JSON.parse(event.data),
                 metadata: JSON.parse(event.metadata || '{}'),
@@ -511,7 +508,6 @@ export class EventStoreClient {
             this.logger.error(`Failed to parse event data or metadata: ${(parseError as Error).message}`);
             return {
                 writeId: event.write_id || '',
-                eventId: event.event_id,
                 eventType: event.event_type,
                 data: event.data,
                 metadata: event.metadata || '{}',
@@ -535,9 +531,6 @@ export class EventStoreClient {
             throw new Error('At least one event is required');
         }
         request.events.forEach((event, index) => {
-            if (!event.eventId) {
-                throw new Error(`Event at index ${index} is missing eventId`);
-            }
             if (!event.eventType) {
                 throw new Error(`Event at index ${index} is missing eventType`);
             }
@@ -549,7 +542,6 @@ export class EventStoreClient {
 
     private grpcEvents(events: EventToSave[]): any[] {
         return events.map(event => ({
-            event_id: event.eventId,
             event_type: event.eventType,
             data: JSON.stringify(event.data),
             metadata: JSON.stringify(event.metadata || {})
@@ -814,7 +806,7 @@ export class EventStoreClient {
             return {
                 results: (response.results || []).map((result: any) => ({
                     criterion: result.criterion,
-                    event: result.event && result.event.event_id ? this.mapEvent(result.event) : undefined
+                    event: result.event ? this.mapEvent(result.event) : undefined
                 })),
                 contextPosition: {
                     commitPosition: positionValue(response.context_position?.commit_position || '-1'),
@@ -917,7 +909,6 @@ export class EventStoreClient {
                     try {
                         const parsedEvent: Event = {
                             writeId: event.write_id || '',
-                            eventId: event.event_id,
                             eventType: event.event_type,
                             data: JSON.parse(event.data),
                             metadata: JSON.parse(event.metadata || '{}'),
@@ -939,8 +930,11 @@ export class EventStoreClient {
                         );
                         enhancedError.stack = (parseError as Error).stack;
                         (enhancedError as any).originalError = parseError;
-                        (enhancedError as any).eventId = event.eventId;
-                        (enhancedError as any).eventType = event.eventType;
+                        (enhancedError as any).eventType = event.event_type;
+                        (enhancedError as any).position = {
+                            commitPosition: positionValue(event.position?.commit_position || '0'),
+                            preparePosition: positionValue(event.position?.prepare_position || '0')
+                        };
 
                         if (onError) {
                             onError(enhancedError);
