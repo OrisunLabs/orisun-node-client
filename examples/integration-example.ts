@@ -19,10 +19,6 @@ async function integrationExample() {
     // 3. DNS-based load balancing (uncomment to use)
     // target: 'dns:///eventstore.example.com:5005',
     
-    // Authentication
-    username: 'admin',
-    password: 'changeit',
-    
     // Load balancing configuration
     loadBalancingPolicy: 'round_robin', // Distributes requests across all available servers
     // loadBalancingPolicy: 'pick_first', // Uses the first available server

@@ -1,40 +1,6 @@
 "use strict";
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
 Object.defineProperty(exports, "__esModule", { value: true });
 const src_1 = require("../src");
-const grpc = __importStar(require("@grpc/grpc-js"));
 // Mock gRPC and protobuf modules
 const mockSaveEventsV2 = jest.fn();
 const mockGetEvents = jest.fn();
@@ -61,26 +27,14 @@ jest.mock('@grpc/grpc-js', () => ({
         orisun: {
             EventStore: mockClient
         }
-    })),
-    Metadata: jest.fn().mockImplementation(() => {
-        const metadata = {};
-        return {
-            add: jest.fn((key, value) => {
-                if (!metadata[key]) {
-                    metadata[key] = [];
-                }
-                metadata[key].push(value);
-            }),
-            get: jest.fn((key) => metadata[key] || [])
-        };
-    })
+    }))
 }));
 jest.mock('@grpc/proto-loader', () => ({
     loadSync: jest.fn(() => 'mock-package-definition')
 }));
 // Setup mock implementations
 beforeEach(() => {
-    mockSaveEventsV2.mockImplementation((request, metadata, callback) => {
+    mockSaveEventsV2.mockImplementation((request, callback) => {
         callback(null, {
             log_position: {
                 commit_position: '124',
@@ -88,15 +42,10 @@ beforeEach(() => {
             }
         });
     });
-    mockGetEvents.mockImplementation((request, metadata, callback) => {
+    mockGetEvents.mockImplementation((request, callback) => {
         // Return a mock call object with an 'on' method
         const mockCall = {
-            on: jest.fn((event, handler) => {
-                if (event === 'metadata') {
-                    // Call the handler with empty metadata
-                    handler(new grpc.Metadata());
-                }
-            })
+            on: jest.fn()
         };
         // For health check, return empty events array
         if (request.stream && request.stream.name === 'health-check') {
@@ -118,13 +67,9 @@ beforeEach(() => {
         }
         return mockCall;
     });
-    mockGetLatestByCriteria.mockImplementation((request, metadata, callback) => {
+    mockGetLatestByCriteria.mockImplementation((request, callback) => {
         const mockCall = {
-            on: jest.fn((event, handler) => {
-                if (event === 'metadata') {
-                    handler(new grpc.Metadata());
-                }
-            })
+            on: jest.fn()
         };
         callback(null, {
             results: [
@@ -154,20 +99,15 @@ beforeEach(() => {
         on: jest.fn(),
         cancel: jest.fn()
     });
-    mockPing.mockImplementation((request, metadata, callback) => {
+    mockPing.mockImplementation((request, callback) => {
         // Return a mock call object with an 'on' method
         const mockCall = {
-            on: jest.fn((event, handler) => {
-                if (event === 'metadata') {
-                    // Call the handler with empty metadata
-                    handler(new grpc.Metadata());
-                }
-            })
+            on: jest.fn()
         };
         callback(null, {});
         return mockCall;
     });
-    mockGetServerInfo.mockImplementation((request, metadata, callback) => {
+    mockGetServerInfo.mockImplementation((request, callback) => {
         const mockCall = {
             on: jest.fn()
         };
@@ -191,8 +131,6 @@ describe('EventStoreClient', () => {
         client = new src_1.EventStoreClient({
             host: 'localhost',
             port: 5005,
-            username: 'test',
-            password: 'test'
         });
     });
     afterEach(() => {
@@ -211,8 +149,6 @@ describe('EventStoreClient', () => {
             const clientWithKeepalive = new src_1.EventStoreClient({
                 host: 'localhost',
                 port: 5005,
-                username: 'test',
-                password: 'test',
             });
             expect(clientWithKeepalive).toBeInstanceOf(src_1.EventStoreClient);
             clientWithKeepalive.close();
@@ -221,8 +157,6 @@ describe('EventStoreClient', () => {
             const tunedClient = new src_1.EventStoreClient({
                 host: 'localhost',
                 port: 5005,
-                username: 'test',
-                password: 'test',
             });
             const channelOptions = mockClient.mock.calls[mockClient.mock.calls.length - 1][2];
             expect(channelOptions).toMatchObject({
@@ -237,8 +171,6 @@ describe('EventStoreClient', () => {
             const tunedClient = new src_1.EventStoreClient({
                 host: 'localhost',
                 port: 5005,
-                username: 'test',
-                password: 'test',
                 channelOptions: {
                     'grpc-node.flow_control_window': 2 * 1024 * 1024,
                 },
@@ -251,8 +183,6 @@ describe('EventStoreClient', () => {
             const clientWithLoadBalancing = new src_1.EventStoreClient({
                 host: 'localhost',
                 port: 5005,
-                username: 'test',
-                password: 'test',
                 loadBalancingPolicy: 'round_robin'
             });
             expect(clientWithLoadBalancing).toBeInstanceOf(src_1.EventStoreClient);
@@ -262,8 +192,6 @@ describe('EventStoreClient', () => {
             const clientWithMultipleHosts = new src_1.EventStoreClient({
                 host: 'host1.example.com,host2.example.com,host3.example.com',
                 port: 5005,
-                username: 'test',
-                password: 'test'
             });
             expect(clientWithMultipleHosts).toBeInstanceOf(src_1.EventStoreClient);
             clientWithMultipleHosts.close();
@@ -271,8 +199,6 @@ describe('EventStoreClient', () => {
         it('should create client with target string for DNS-based load balancing', () => {
             const clientWithTarget = new src_1.EventStoreClient({
                 target: 'dns:///eventstore.example.com:5005',
-                username: 'test',
-                password: 'test'
             });
             expect(clientWithTarget).toBeInstanceOf(src_1.EventStoreClient);
             clientWithTarget.close();
@@ -331,7 +257,7 @@ describe('EventStoreClient', () => {
             // Verify that the mock was called with the correct subsetQuery field
             expect(mockSaveEventsV2).toHaveBeenLastCalledWith(expect.objectContaining({
                 consistency: [expect.objectContaining({ query: request.consistency[0].query })]
-            }), expect.any(Object), expect.any(Function));
+            }), expect.any(Function));
         });
     });
     describe('single-query saveEvents', () => {
@@ -342,12 +268,12 @@ describe('EventStoreClient', () => {
                 query: { subsetQuery: query, expectedPosition: position } });
             expect(mockSaveEventsV2).toHaveBeenLastCalledWith(expect.objectContaining({
                 boundary: 'orders', consistency: [{ query, position: { commit_position: 7, prepare_position: 3 } }]
-            }), expect.any(Object), expect.any(Function));
+            }), expect.any(Function));
         });
         it('keeps an absent query as an unconditional append', async () => {
             await client.saveEvents({ boundary: 'orders', events: [{ eventType: 'Created', data: {} }],
                 query: { expectedPosition: { commitPosition: 7, preparePosition: 3 } } });
-            expect(mockSaveEventsV2).toHaveBeenLastCalledWith(expect.objectContaining({ consistency: [] }), expect.any(Object), expect.any(Function));
+            expect(mockSaveEventsV2).toHaveBeenLastCalledWith(expect.objectContaining({ consistency: [] }), expect.any(Function));
         });
         it('sends each event as type, data and metadata only', async () => {
             await client.saveEventsV2({ boundary: 'orders', events: [{ eventType: 'Created', data: { orderId: 'o-1' } }] });
@@ -391,7 +317,7 @@ describe('EventStoreClient', () => {
                         position: { commit_position: 8, prepare_position: 8 }
                     })
                 ]
-            }), expect.any(Object), expect.any(Function));
+            }), expect.any(Function));
         });
         it('rejects an incomplete observation', async () => {
             await expect(client.saveEventsV2({
@@ -439,26 +365,26 @@ describe('EventStoreClient', () => {
             const large = '9223372036854775807';
             const writeId = `${large}:7`;
             const query = { criteria: [{ tags: [{ key: '__eventType', value: 'Created' }] }] };
-            mockSaveEventsV2.mockImplementation((request, metadata, callback) => {
+            mockSaveEventsV2.mockImplementation((request, callback) => {
                 callback(null, { write_id: writeId, log_position: { commit_position: large, prepare_position: '7' } });
             });
             const saved = await client.saveEventsV2({ boundary: 'orders', events: [
                     { eventType: 'Created', data: { eventType: 'application value' } }
                 ] });
             expect(saved).toEqual({ writeId, logPosition: { commitPosition: large, preparePosition: 7 } });
-            mockGetWriteContext.mockImplementation((request, metadata, callback) => {
+            mockGetWriteContext.mockImplementation((request, callback) => {
                 callback(null, { write_id: writeId, consistency: [{ query,
                             position: { commit_position: large, prepare_position: '7' } }] });
                 return { on: jest.fn() };
             });
             const context = await client.getWriteContext({ boundary: 'orders', writeId });
             expect(context).toEqual({ writeId, consistency: [{ query, position: saved.logPosition }] });
-            expect(mockGetWriteContext).toHaveBeenLastCalledWith({ boundary: 'orders', write_id: writeId }, expect.any(Object), expect.any(Function));
+            expect(mockGetWriteContext).toHaveBeenLastCalledWith({ boundary: 'orders', write_id: writeId }, expect.any(Function));
             await client.saveEventsV2({ boundary: 'orders', events: [
                     { eventType: 'Updated', data: {} }
                 ], consistency: context.consistency });
             expect(mockSaveEventsV2.mock.calls[mockSaveEventsV2.mock.calls.length - 1][0].consistency[0].position.commit_position).toBe(large);
-            mockGetEvents.mockImplementation((request, metadata, callback) => {
+            mockGetEvents.mockImplementation((request, callback) => {
                 callback(null, { events: [{ write_id: writeId, event_type: 'Created',
                             data: '{"nested":{"__user":1}}', position: { commit_position: large, prepare_position: '7' } }] });
             });
@@ -470,7 +396,7 @@ describe('EventStoreClient', () => {
         it('preserves write IDs and large positions in subscriptions and latest reads', async () => {
             const raw = { write_id: '9007199254740993:2', event_type: 'Created',
                 data: '{}', position: { commit_position: '9007199254740993', prepare_position: '2' } };
-            mockGetLatestByCriteria.mockImplementation((request, metadata, callback) => callback(null, {
+            mockGetLatestByCriteria.mockImplementation((request, callback) => callback(null, {
                 results: [{ criterion: request.criteria[0], event: raw }], context_position: raw.position
             }));
             const latest = await client.getLatestByCriteria({ boundary: 'orders',
@@ -488,7 +414,7 @@ describe('EventStoreClient', () => {
             expect(event.position).toEqual(latest.contextPosition);
         });
         it('returns empty observations for unconditional writes', async () => {
-            mockGetWriteContext.mockImplementation((request, metadata, callback) => {
+            mockGetWriteContext.mockImplementation((request, callback) => {
                 callback(null, { write_id: '1:1' });
             });
             await expect(client.getWriteContext({ boundary: 'orders', writeId: '1:1' }))
@@ -498,7 +424,7 @@ describe('EventStoreClient', () => {
             await expect(client.getWriteContext({ boundary: '', writeId: '1:1' })).rejects.toThrow('Boundary');
             await expect(client.getWriteContext({ boundary: 'orders', writeId: '' })).rejects.toThrow('write ID');
             const error = Object.assign(new Error('write context not found'), { code: 5 });
-            mockGetWriteContext.mockImplementation((request, metadata, callback) => callback(error));
+            mockGetWriteContext.mockImplementation((request, callback) => callback(error));
             await expect(client.getWriteContext({ boundary: 'orders', writeId: '1:1' }))
                 .rejects.toMatchObject({ originalError: error, boundary: 'orders', writeId: '1:1' });
         });
@@ -535,7 +461,7 @@ describe('EventStoreClient', () => {
                     { tags: [{ key: 'account_id', value: 'acct-1' }] },
                     { tags: [{ key: 'account_id', value: 'acct-2' }] }
                 ]
-            }), expect.any(Object), expect.any(Function));
+            }), expect.any(Function));
         });
         it('should reject empty latest-by-criteria requests', async () => {
             await expect(client.getLatestByCriteria({
@@ -601,36 +527,6 @@ describe('EventStoreClient', () => {
             // Check that mock was called (the exact call signature depends on promisify implementation)
             expect(mockPing).toHaveBeenCalled();
         });
-        it('should use basic auth for initial ping', async () => {
-            await client.ping();
-            // Check that the metadata contains authorization header
-            const metadataCall = mockPing.mock.calls[mockPing.mock.calls.length - 1][1];
-            expect(metadataCall.get).toBeDefined();
-            expect(metadataCall.get('authorization')).toContain('Basic dGVzdDp0ZXN0'); // base64 of 'test:test'
-        });
-        it('should use cached token for subsequent pings', async () => {
-            // First call to establish token - we need to manually set the cached token
-            // since our mock doesn't properly simulate the response metadata extraction
-            const clientInstance = client;
-            clientInstance.cachedToken = 'cached-token-123';
-            // Second call should use cached token
-            mockPing.mockImplementationOnce((request, metadata, callback) => {
-                // Check that metadata contains cached token
-                expect(metadata.get('x-auth-token')).toContain('cached-token-123');
-                // Return a mock call object with an 'on' method
-                const mockCall = {
-                    on: jest.fn((event, handler) => {
-                        if (event === 'metadata') {
-                            // Call the handler with empty metadata
-                            handler(new grpc.Metadata());
-                        }
-                    })
-                };
-                callback(null, {});
-                return mockCall;
-            });
-            await client.ping();
-        });
     });
     describe('getServerInfo', () => {
         it('maps the server information response', async () => {
@@ -646,196 +542,6 @@ describe('EventStoreClient', () => {
                 ]
             });
             expect(mockGetServerInfo).toHaveBeenCalled();
-        });
-    });
-    describe('token caching', () => {
-        it('should cache token from saveEvents response', async () => {
-            // Mock saveEvents to return token in response metadata
-            mockSaveEventsV2.mockImplementationOnce((request, metadata, callback) => {
-                const responseMetadata = {
-                    get: jest.fn((key) => {
-                        if (key === 'x-auth-token') {
-                            return ['save-events-token'];
-                        }
-                        return [];
-                    })
-                };
-                // Mock call object with 'on' method
-                const mockCall = {
-                    on: jest.fn((event, handler) => {
-                        if (event === 'metadata') {
-                            // Call the handler with the response metadata
-                            handler(responseMetadata);
-                        }
-                    })
-                };
-                callback(null, {
-                    log_position: {
-                        commit_position: '123',
-                        prepare_position: '123'
-                    }
-                });
-                return mockCall;
-            });
-            const request = {
-                consistency: [],
-                events: [
-                    {
-                        eventType: 'TestEvent',
-                        data: { test: 'data' },
-                        metadata: { source: 'test' }
-                    }
-                ],
-                boundary: 'test-boundary'
-            };
-            await client.saveEventsV2(request);
-            // Verify next call uses cached token
-            mockSaveEventsV2.mockImplementationOnce((request, metadata, callback) => {
-                expect(metadata.get('x-auth-token')).toContain('save-events-token');
-                callback(null, {
-                    log_position: {
-                        commit_position: '124',
-                        prepare_position: '124'
-                    }
-                });
-            });
-            await client.saveEventsV2(request);
-        });
-        it('should cache token from getEvents response', async () => {
-            // Mock getEvents to return token in response metadata
-            mockGetEvents.mockImplementationOnce((request, metadata, callback) => {
-                const responseMetadata = {
-                    get: jest.fn((key) => {
-                        if (key === 'x-auth-token') {
-                            return ['get-events-token'];
-                        }
-                        return [];
-                    })
-                };
-                // Mock call object with 'on' method
-                const mockCall = {
-                    on: jest.fn((event, handler) => {
-                        if (event === 'metadata') {
-                            // Call the handler with the response metadata
-                            handler(responseMetadata);
-                        }
-                    })
-                };
-                callback(null, {
-                    events: [
-                        {
-                            event_type: 'TestEvent',
-                            data: JSON.stringify({ test: 'data' }),
-                            metadata: JSON.stringify({ source: 'test' }),
-                            position: { commit_position: '0', prepare_position: '0' },
-                            date_created: { seconds: '1704067200', nanos: 0 }
-                        }
-                    ]
-                });
-                return mockCall;
-            });
-            const request = {
-                boundary: 'test-boundary'
-            };
-            await client.getEvents(request);
-            // Verify next call uses cached token
-            mockGetEvents.mockImplementationOnce((request, metadata, callback) => {
-                expect(metadata.get('x-auth-token')).toContain('get-events-token');
-                callback(null, { events: [] });
-            });
-            await client.getEvents(request);
-        });
-        it('should cache token from getLatestByCriteria response', async () => {
-            mockGetLatestByCriteria.mockImplementationOnce((request, metadata, callback) => {
-                const responseMetadata = {
-                    get: jest.fn((key) => {
-                        if (key === 'x-auth-token') {
-                            return ['latest-token'];
-                        }
-                        return [];
-                    })
-                };
-                const mockCall = {
-                    on: jest.fn((event, handler) => {
-                        if (event === 'metadata') {
-                            handler(responseMetadata);
-                        }
-                    })
-                };
-                callback(null, {
-                    results: [],
-                    context_position: { commit_position: '-1', prepare_position: '-1' }
-                });
-                return mockCall;
-            });
-            const request = {
-                boundary: 'accounts',
-                criteria: [{ tags: [{ key: 'account_id', value: 'acct-1' }] }]
-            };
-            await client.getLatestByCriteria(request);
-            mockGetLatestByCriteria.mockImplementationOnce((request, metadata, callback) => {
-                expect(metadata.get('x-auth-token')).toContain('latest-token');
-                callback(null, {
-                    results: [],
-                    context_position: { commit_position: '-1', prepare_position: '-1' }
-                });
-            });
-            await client.getLatestByCriteria(request);
-        });
-        it('should use cached token for subscriptions', async () => {
-            // First, establish a cached token by calling saveEvents
-            mockSaveEventsV2.mockImplementationOnce((request, metadata, callback) => {
-                const responseMetadata = {
-                    get: jest.fn((key) => {
-                        if (key === 'x-auth-token') {
-                            return ['subscription-token'];
-                        }
-                        return [];
-                    })
-                };
-                // Mock call object with 'on' method
-                const mockCall = {
-                    on: jest.fn((event, handler) => {
-                        if (event === 'metadata') {
-                            // Call the handler with the response metadata
-                            handler(responseMetadata);
-                        }
-                    })
-                };
-                callback(null, {
-                    log_position: {
-                        commit_position: '123',
-                        prepare_position: '123'
-                    }
-                });
-                return mockCall;
-            });
-            const saveRequest = {
-                consistency: [],
-                events: [
-                    {
-                        eventType: 'TestEvent',
-                        data: { test: 'data' },
-                        metadata: { source: 'test' }
-                    }
-                ],
-                boundary: 'test-boundary'
-            };
-            // Make the saveEvents call to establish the token
-            await client.saveEventsV2(saveRequest);
-            // Now test subscription with cached token
-            mockCatchUpSubscribeToEvents.mockImplementationOnce((request, metadata) => {
-                expect(metadata.get('x-auth-token')).toContain('subscription-token');
-                return {
-                    on: jest.fn(),
-                    cancel: jest.fn()
-                };
-            });
-            const onEvent = jest.fn();
-            client.subscribeToEvents({
-                subscriberName: 'test-subscriber',
-                boundary: 'test-boundary'
-            }, onEvent);
         });
     });
     describe('healthCheck', () => {

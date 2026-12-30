@@ -72,8 +72,6 @@ async function customLoggerExample() {
   const client = new EventStoreClient({
     host: 'localhost',
     port: 5005,
-    username: 'admin',
-    password: 'changeit',
     
     // Use the custom logger
     logger: logger,
