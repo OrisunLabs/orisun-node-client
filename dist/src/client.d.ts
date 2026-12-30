@@ -190,14 +190,6 @@ export interface EventStoreClientOptions {
      */
     credentials?: grpc.ChannelCredentials;
     /**
-     * Authentication username
-     */
-    username?: string;
-    /**
-     * Authentication password
-     */
-    password?: string;
-    /**
      * Load balancing policy to use. Options: 'round_robin', 'pick_first'
      * - round_robin: Distributes requests across all available servers
      * - pick_first: Connects to the first available server
@@ -225,22 +217,8 @@ export declare class EventStoreClient {
     private client;
     private channel;
     private logger;
-    private credentials?;
     private disposed;
-    private cachedToken?;
     constructor(options?: EventStoreClientOptions);
-    /**
-     * Create metadata with authentication token or basic auth
-     * @param operation Optional description of the operation for logging
-     * @returns gRPC Metadata with authentication headers
-     */
-    private createAuthMetadata;
-    /**
-     * Set up metadata event listener to cache authentication tokens from response
-     * @param call The gRPC call object
-     * @param operation Optional description of the operation for logging
-     */
-    private setupTokenCaching;
     private mapEvent;
     private validateSaveRequest;
     private grpcEvents;

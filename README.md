@@ -11,7 +11,6 @@ A Node.js client library for interacting with the Orisun Event Store, providing 
 - **Multi-tenancy**: Support for boundary-based tenant isolation
 - **TypeScript Support**: Full TypeScript definitions included
 - **gRPC Communication**: High-performance gRPC protocol
-- **Authentication**: Built-in support for basic authentication
 - **Load Balancing**: Support for multiple hosts and DNS-based load balancing
 - **Resilience**: Built-in connection management and error handling
 - **Logging**: Configurable logging for debugging and monitoring
@@ -94,10 +93,6 @@ const client = new EventStoreClient({
   // Option 3: DNS-based load balancing
   // target: 'dns:///eventstore.example.com:5005',
   
-  // Authentication
-  username: 'admin',
-  password: 'changeit',
-  
   // Load balancing configuration
   loadBalancingPolicy: 'round_robin', // or 'pick_first'
   
@@ -169,8 +164,6 @@ import { AdminClient, BoundaryStatus } from '@orisun/eventstore-client';
 const admin = new AdminClient({
   host: 'localhost',
   port: 5005,
-  username: 'admin',
-  password: 'changeit',
 });
 
 const {boundary: definition} = await admin.createBoundary({
@@ -224,17 +217,19 @@ new EventStoreClient(options?: EventStoreClientOptions)
 - `port` (number): Server port (default: 5005)
 - `target` (string): Alternative to host:port. A fully qualified gRPC target string (e.g., 'dns:///eventstore.example.com:5005')
 - `credentials` (grpc.ChannelCredentials): gRPC credentials (default: insecure)
-- `username` (string): Authentication username (default: 'admin')
-- `password` (string): Authentication password (default: 'changeit')
 - `loadBalancingPolicy` (string): Load balancing strategy - 'round_robin' or 'pick_first' (default: 'round_robin')
 - `channelOptions` (grpc.ChannelOptions): Additional `@grpc/grpc-js` channel options. The client already sets Orisun's high-throughput defaults: 100 MB send/receive message size and a 1 MB HTTP/2 flow-control window. Values in `channelOptions` override those defaults.
 - `enableLogging` (boolean): Enable or disable logging (default: false)
 - `logger` (object): Custom logger implementation
   - Must implement `debug`, `info`, `warn`, and `error` methods
 
+The Orisun server has no users and does not authenticate requests. Restrict
+access with the network or with mutual TLS, passing the client certificate
+through `credentials`.
+
 ### High-throughput writes
 
-Use one `EventStoreClient` instance per target and let it reuse its single gRPC channel. The client caches Orisun auth tokens after the first authenticated response, so hot `saveEvents` calls should use the cached token path rather than repeatedly sending Basic credentials.
+Use one `EventStoreClient` instance per target and let it reuse its single gRPC channel.
 
 For burst imports or very high write volume, keep roughly 512-1024 `saveEvents` calls in flight instead of launching an unbounded number of concurrent RPCs. The server can process large bursts, but flooding one HTTP/2 connection with every pending write at once adds client-side scheduling and stream overhead.
 
@@ -472,8 +467,6 @@ class AccountLedger {
     this.client = new EventStoreClient({
       host: 'localhost',
       port: 5005,
-      username: 'admin',
-      password: 'changeit'
     });
   }
 
@@ -556,8 +549,6 @@ class EventProcessor {
     this.client = new EventStoreClient({
       host: 'localhost',
       port: 5005,
-      username: 'admin',
-      password: 'changeit'
     });
   }
 

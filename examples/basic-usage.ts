@@ -14,8 +14,6 @@ async function basicUsageExample() {
         // Option 3: DNS-based load balancing
         // target: 'dns:///eventstore.example.com:5005',
 
-        username: 'admin',
-        password: 'changeit',
 
         // Load balancing policy
         loadBalancingPolicy: 'round_robin', // or 'pick_first'

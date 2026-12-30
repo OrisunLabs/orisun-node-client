@@ -235,14 +235,6 @@ export interface EventStoreClientOptions {
      */
     credentials?: grpc.ChannelCredentials;
     /**
-     * Authentication username
-     */
-    username?: string;
-    /**
-     * Authentication password
-     */
-    password?: string;
-    /**
      * Load balancing policy to use. Options: 'round_robin', 'pick_first'
      * - round_robin: Distributes requests across all available servers
      * - pick_first: Connects to the first available server
@@ -318,9 +310,7 @@ export class EventStoreClient {
     private client: any;
     private channel!: grpc.Channel;
     private logger: Logger;
-    private credentials?: grpc.Metadata;
     private disposed: boolean = false;
-    private cachedToken?: string;
 
     constructor(options: EventStoreClientOptions = {}) {
         // Validate options
@@ -331,8 +321,6 @@ export class EventStoreClient {
             port = 5005,
             target,
             credentials = grpc.credentials.createInsecure(),
-            username = 'admin',
-            password = 'changeit',
             loadBalancingPolicy = 'round_robin',
             channelOptions: userChannelOptions = {},
             logger,
@@ -392,11 +380,6 @@ export class EventStoreClient {
             channelOptions
         );
 
-        // Set up authentication metadata
-        this.credentials = new grpc.Metadata();
-        const auth = Buffer.from(`${username}:${password}`).toString('base64');
-        this.credentials.add('authorization', `Basic ${auth}`);
-
         // Set up logger
         this.logger = options.logger || {
             debug: () => {
@@ -438,50 +421,6 @@ export class EventStoreClient {
             } catch (error) {
                 this.logger.error('Initial health check error:', error);
                 throw error;
-            }
-        });
-    }
-
-    /**
-     * Create metadata with authentication token or basic auth
-     * @param operation Optional description of the operation for logging
-     * @returns gRPC Metadata with authentication headers
-     */
-    private createAuthMetadata(operation?: string): grpc.Metadata {
-        const metadata = new grpc.Metadata();
-        if (this.cachedToken) {
-            metadata.add('x-auth-token', this.cachedToken);
-            this.logger.debug(`Using cached auth token${operation ? ` for ${operation}` : ''}`);
-        }
-        if (this.credentials) {
-            metadata.add('authorization', this.credentials.get('authorization')[0]);
-            this.logger.debug(`Using basic auth${operation ? ` for ${operation}` : ''}`);
-        }
-        return metadata;
-    }
-
-    /**
-     * Set up metadata event listener to cache authentication tokens from response
-     * @param call The gRPC call object
-     * @param operation Optional description of the operation for logging
-     */
-    private setupTokenCaching(call: any, operation?: string): void {
-        if (!call || typeof call.on !== 'function') {
-            return;
-        }
-
-        // In @grpc/grpc-js, we need to listen for the 'metadata' event on the call
-        call.on('metadata', (metadata: grpc.Metadata) => {
-            this.logger.debug('Response metadata:', metadata);
-
-            // Extract token from response headers if present
-            if (metadata) {
-                const tokens = metadata.get('x-auth-token');
-                if (tokens && tokens.length > 0) {
-                    // Convert MetadataValue (Buffer) to string
-                    this.cachedToken = tokens[0].toString();
-                    this.logger.debug(`Cached auth token from ${operation || 'response'}`);
-                }
             }
         });
     }
@@ -551,16 +490,14 @@ export class EventStoreClient {
     private async invokeSave(method: 'saveEvents' | 'saveEventsV2', grpcRequest: any, eventCount: number): Promise<WriteResult> {
         try {
             const operation = method === 'saveEventsV2' ? 'save events v2' : 'save events';
-            const metadata = this.createAuthMetadata(operation);
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client[method](grpcRequest, metadata, (error: any, result: any) => {
+                this.client[method](grpcRequest, (error: any, result: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(result);
                 });
-                this.setupTokenCaching(call, `${operation} response`);
             });
 
             return {
@@ -638,12 +575,10 @@ export class EventStoreClient {
         }
         try {
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getWriteContext(
+                this.client.getWriteContext(
                     {boundary: request.boundary, write_id: request.writeId},
-                    this.createAuthMetadata('get write context'),
                     (error: any, result: any) => error ? reject(error) : resolve(result)
                 );
-                this.setupTokenCaching(call, 'get write context response');
             });
             return {
                 writeId: response.write_id,
@@ -711,12 +646,8 @@ export class EventStoreClient {
         this.logger.debug(`Getting events with count: ${countValue}`);
 
         try {
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('get events');
-
-            // Use callback-based API to access response headers
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getEvents(grpcRequest, metadata, (error: any, response: any, responseMetadata: grpc.Metadata) => {
+                this.client.getEvents(grpcRequest, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
@@ -724,9 +655,6 @@ export class EventStoreClient {
 
                     resolve(response);
                 });
-
-                // Set up token caching from response metadata
-                this.setupTokenCaching(call, 'get events response');
             });
 
             if (!response || !response.events || response.events.length === 0) {
@@ -789,18 +717,14 @@ export class EventStoreClient {
         };
 
         try {
-            const metadata = this.createAuthMetadata('get latest by criteria');
-
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getLatestByCriteria(grpcRequest, metadata, (error: any, response: any) => {
+                this.client.getLatestByCriteria(grpcRequest, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-
-                this.setupTokenCaching(call, 'get latest by criteria response');
             });
 
             return {
@@ -880,10 +804,7 @@ export class EventStoreClient {
                 grpcRequest.query = request.query;
             }
 
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('event subscription');
-            stream = this.client.catchUpSubscribeToEvents(grpcRequest, metadata);
-            this.setupTokenCaching(stream, 'event subscription response');
+            stream = this.client.catchUpSubscribeToEvents(grpcRequest);
 
         } catch (error) {
             this.logger.error(`Failed to create subscription: `, error);
@@ -1013,12 +934,8 @@ export class EventStoreClient {
         this.logger.debug('Pinging server');
 
         try {
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('ping');
-
-            // Use callback-based API to access response headers
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.ping({}, metadata, (error: any, response: any) => {
+                this.client.ping({}, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
@@ -1030,9 +947,6 @@ export class EventStoreClient {
                         1000
                     );
                 });
-
-                // Set up token caching from response metadata
-                this.setupTokenCaching(call, 'ping response');
             });
 
             this.logger.debug('Ping successful');
@@ -1052,17 +966,14 @@ export class EventStoreClient {
         }
 
         try {
-            const metadata = this.createAuthMetadata('get server info');
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getServerInfo({}, metadata, (error: any, value: any) => {
+                this.client.getServerInfo({}, (error: any, value: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-
-                this.setupTokenCaching(call, 'get server info response');
             });
 
             return {
@@ -1118,18 +1029,14 @@ export class EventStoreClient {
         };
 
         try {
-            const metadata = this.createAuthMetadata('create index');
-
             await new Promise<any>((resolve, reject) => {
-                const call = this.client.createIndex(grpcRequest, metadata, (error: any, response: any) => {
+                this.client.createIndex(grpcRequest, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-
-                this.setupTokenCaching(call, 'create index response');
             });
 
             this.logger.info(`Successfully created index '${request.name}' for boundary '${request.boundary}'`);
@@ -1160,21 +1067,17 @@ export class EventStoreClient {
         this.logger.debug(`Dropping index '${request.name}' for boundary '${request.boundary}'`);
 
         try {
-            const metadata = this.createAuthMetadata('drop index');
-
             await new Promise<any>((resolve, reject) => {
-                const call = this.client.dropIndex({
+                this.client.dropIndex({
                     boundary: request.boundary,
                     name: request.name
-                }, metadata, (error: any, response: any) => {
+                }, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-
-                this.setupTokenCaching(call, 'drop index response');
             });
 
             this.logger.info(`Successfully dropped index '${request.name}' for boundary '${request.boundary}'`);
@@ -1193,16 +1096,14 @@ export class EventStoreClient {
             throw new Error('Boundary is required');
         }
         try {
-            const metadata = this.createAuthMetadata('list indexes');
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.listIndexes({boundary}, metadata, (error: any, value: any) => {
+                this.client.listIndexes({boundary}, (error: any, value: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, 'list indexes response');
             });
             return {
                 indexes: (response.indexes || []).map((index: any) => this.mapIndexDefinition(index))
@@ -1224,16 +1125,14 @@ export class EventStoreClient {
             throw new Error('Index name is required');
         }
         try {
-            const metadata = this.createAuthMetadata('get index');
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getIndex({boundary, name}, metadata, (error: any, value: any) => {
+                this.client.getIndex({boundary, name}, (error: any, value: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, 'get index response');
             });
             return {index: this.mapIndexDefinition(response.index)};
         } catch (error) {
