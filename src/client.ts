@@ -158,7 +158,7 @@ export interface TryDefinitionRequest {
     boundary: string;
     /** The data of the event that would define it. */
     definition: any;
-    /** The most violations, rows, or requests to return. Returns only the counts if it is left out. */
+    /** The most violations, rows, or requests to return. 100 if it is left out. All are counted either way. */
     limit?: number;
 }
 

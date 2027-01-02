@@ -32,6 +32,8 @@ enum BoundaryLifecycleStatus {
 }
 
 message BoundaryInfo {
+  reserved 5;
+  reserved "existed_before_catalog", "origin";
   string name = 1;
   string description = 2;
   BoundaryPlacementInput placement = 3;
@@ -42,6 +44,8 @@ message BoundaryInfo {
 }
 
 message CreateBoundaryRequest {
+  reserved 4;
+  reserved "existed_before_catalog";
   string name = 1;
   string description = 2;
   BoundaryPlacementInput placement = 3;

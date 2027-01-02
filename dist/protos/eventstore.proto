@@ -298,7 +298,7 @@ message DryRunRuleRequest {
   string boundary = 1;
   // The data of a $RuleDefined event, as JSON.
   string definition = 2;
-  // The most violations to return. All are counted.
+  // The most violations to return, or 100 if 0. All are counted.
   uint32 limit = 3;
 }
 
@@ -323,7 +323,7 @@ message PreviewViewRequest {
   string boundary = 1;
   // The data of a $ViewDefined event, as JSON.
   string definition = 2;
-  // The most rows to return. All are counted.
+  // The most rows to return, or 100 if 0. All are counted.
   uint32 limit = 3;
 }
 
@@ -344,7 +344,7 @@ message PreviewReactionRequest {
   string boundary = 1;
   // The data of a $ReactionDefined event, as JSON. Its view must be defined.
   string definition = 2;
-  // The most requests to return.
+  // The most requests to return, or 100 if 0. All due rows are counted.
   uint32 limit = 3;
 }
 
