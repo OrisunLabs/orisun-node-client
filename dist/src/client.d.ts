@@ -1,6 +1,7 @@
 import * as grpc from '@grpc/grpc-js';
 export interface Event {
-    eventId: string;
+    /** Empty for historical events without a recorded write context. */
+    writeId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
@@ -8,18 +9,23 @@ export interface Event {
     dateCreated: string;
 }
 export interface EventToSave {
-    eventId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
+    /**
+     * Refuse the save unless a rule applies to this event. Servers without
+     * ServerCapability.DEFINITIONS ignore it.
+     */
+    needsRule?: boolean;
 }
 export interface Position {
-    commitPosition: number;
-    preparePosition: number;
+    commitPosition: number | string;
+    preparePosition: number | string;
 }
 export interface Tag {
     key: string;
     value: string;
+    operator?: string;
 }
 export interface Criterion {
     tags: Tag[];
@@ -27,6 +33,7 @@ export interface Criterion {
 export interface Query {
     criteria: Criterion[];
 }
+/** Save a batch with one optional content-query condition. */
 export interface SaveEventsRequest {
     boundary: string;
     query: {
@@ -34,6 +41,17 @@ export interface SaveEventsRequest {
         subsetQuery?: Query;
     };
     events: EventToSave[];
+}
+/** One complete query paired with its latest observed matching position. */
+export interface ConsistencyObservation {
+    query: Query;
+    position: Position;
+}
+/** An atomic event batch guarded by zero or more query-level observations. */
+export interface SaveEventsV2Request {
+    boundary: string;
+    events: EventToSave[];
+    consistency?: ConsistencyObservation[];
 }
 export interface GetEventsRequest {
     query?: Query;
@@ -60,8 +78,133 @@ export interface SubscribeRequest {
     subscriberName: string;
     boundary: string;
 }
+export interface ViewOrder {
+    field: string;
+    descending?: boolean;
+}
+/** Counts the selected rows that also match its own query. */
+export interface ViewTotal {
+    query?: Query;
+    /** A field to add up. */
+    sum?: string;
+    /** Gives one total for each value of this field. */
+    by?: string;
+}
+export interface ViewRead {
+    name: string;
+    orderBy?: ViewOrder[];
+    /** Continue after the row with this cursor, in the same order. */
+    afterRow?: string;
+    /** Wait until the rows include every event up to this position. */
+    reached?: Position;
+    /** Cover every selected row, whatever limit and afterRow are. */
+    totals?: ViewTotal[];
+}
+export interface QueryRequest {
+    boundary: string;
+    /** Selects every application event if it is left out. With view, it selects rows. */
+    query?: Query;
+    /** Exclusive, in the order of direction. */
+    afterPosition?: Position;
+    direction?: 'ASC' | 'DESC';
+    /** The most events or rows. Reads every match if it is left out. */
+    limit?: number;
+    /** Only the newest match of each criterion, from one snapshot. */
+    latestPerCriterion?: boolean;
+    /** Keep delivering new events until you stop reading. */
+    follow?: boolean;
+    /** With follow: allow one follower with this name in the boundary at a time. */
+    subscriberName?: string;
+    /** Read the rows of a view instead of events. */
+    view?: ViewRead;
+}
+export type QueryResponse = {
+    type: 'event';
+    event: Event;
+}
+/** The result for one criterion, in request order. */
+ | {
+    type: 'latest';
+    event?: Event;
+}
+/** The newest matching position, after every existing match. */
+ | {
+    type: 'contextPosition';
+    position: Position;
+} | {
+    type: 'row';
+    data: any;
+    cursor: string;
+}
+/** total is the index of the total in the request. sum is a decimal in text. */
+ | {
+    type: 'total';
+    total: number;
+    by: string;
+    count: number;
+    sum: string;
+};
+export interface CallOptions {
+    /** Fail if the whole call takes longer. There is no limit by default. */
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}
+export interface TryDefinitionRequest {
+    boundary: string;
+    /** The data of the event that would define it. */
+    definition: any;
+    /** The most violations, rows, or requests to return. 100 if it is left out. All are counted either way. */
+    limit?: number;
+}
+export interface DryRunRuleResponse {
+    /** Events that the rule judges, and those of them that break it. */
+    evaluated: number;
+    rejected: number;
+    /** The earliest rejected events. */
+    violations: {
+        position: Position;
+        reason: string;
+    }[];
+    /** Fields that the rule reads but that no judged event has. */
+    unseenFields: string[];
+    /** The fields of each event index that the rule needs and the boundary lacks. */
+    missingIndexes: IndexField[][];
+}
+export interface PreviewViewResponse {
+    /** The first rows in order of their key. */
+    rows: any[];
+    count: number;
+    /** The event that would stop the view, and why. Empty if none does. */
+    failure: string;
+    missingIndexes: IndexField[][];
+    /** Save the view with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
+export interface PreviewReactionResponse {
+    /** Requests by row. A row that gives none has a problem instead. */
+    requests: {
+        row: any;
+        eventType: string;
+        data?: any;
+        problem: string;
+    }[];
+    /** Rows that are due now, and the others. */
+    due: number;
+    later: number;
+    /** Save the reaction with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
 export interface WriteResult {
+    writeId: string;
     logPosition: Position;
+}
+export interface GetWriteContextRequest {
+    boundary: string;
+    writeId: string;
+}
+export interface WriteContext {
+    writeId: string;
+    consistency: ConsistencyObservation[];
 }
 export declare enum ValueType {
     TEXT = "TEXT",
@@ -118,8 +261,7 @@ export interface GetIndexResponse {
 export declare enum StorageBackend {
     UNSPECIFIED = "STORAGE_BACKEND_UNSPECIFIED",
     POSTGRES = "STORAGE_BACKEND_POSTGRES",
-    SQLITE = "STORAGE_BACKEND_SQLITE",
-    FOUNDATIONDB = "STORAGE_BACKEND_FOUNDATIONDB"
+    SQLITE = "STORAGE_BACKEND_SQLITE"
 }
 export declare enum ServerCapability {
     UNSPECIFIED = "SERVER_CAPABILITY_UNSPECIFIED",
@@ -127,7 +269,9 @@ export declare enum ServerCapability {
     CATCH_UP_SUBSCRIPTIONS = "SERVER_CAPABILITY_CATCH_UP_SUBSCRIPTIONS",
     INDEX_MANAGEMENT = "SERVER_CAPABILITY_INDEX_MANAGEMENT",
     BOUNDARY_CATALOG = "SERVER_CAPABILITY_BOUNDARY_CATALOG",
-    GRPC_HEALTH = "SERVER_CAPABILITY_GRPC_HEALTH"
+    GRPC_HEALTH = "SERVER_CAPABILITY_GRPC_HEALTH",
+    QUERY = "SERVER_CAPABILITY_QUERY",
+    DEFINITIONS = "SERVER_CAPABILITY_DEFINITIONS"
 }
 export interface ServerInfo {
     version: string;
@@ -169,14 +313,6 @@ export interface EventStoreClientOptions {
      */
     credentials?: grpc.ChannelCredentials;
     /**
-     * Authentication username
-     */
-    username?: string;
-    /**
-     * Authentication password
-     */
-    password?: string;
-    /**
      * Load balancing policy to use. Options: 'round_robin', 'pick_first'
      * - round_robin: Distributes requests across all available servers
      * - pick_first: Connects to the first available server
@@ -204,40 +340,32 @@ export declare class EventStoreClient {
     private client;
     private channel;
     private logger;
-    private credentials?;
     private disposed;
-    private cachedToken?;
     constructor(options?: EventStoreClientOptions);
-    /**
-     * Create metadata with authentication token or basic auth
-     * @param operation Optional description of the operation for logging
-     * @returns gRPC Metadata with authentication headers
-     */
-    private createAuthMetadata;
-    /**
-     * Set up metadata event listener to cache authentication tokens from response
-     * @param call The gRPC call object
-     * @param operation Optional description of the operation for logging
-     */
-    private setupTokenCaching;
+    private logConnection;
     private mapEvent;
-    /**
-     * Save events to a stream
-     * @throws {Error} If the request is invalid or the operation fails
-     * @returns {Promise<WriteResult>} The write result containing the log position
-     */
+    private validateSaveRequest;
+    private grpcEvents;
+    private invokeSave;
+    /** Save a batch using the single-query client API. */
     saveEvents(request: SaveEventsRequest): Promise<WriteResult>;
     /**
-     * Get events from a stream
+     * Save events after atomically validating every consistency observation.
+     */
+    saveEventsV2(request: SaveEventsV2Request): Promise<WriteResult>;
+    /** Retrieve the complete observations checked when a write committed. */
+    getWriteContext(request: GetWriteContextRequest): Promise<WriteContext>;
+    /**
+     * Get events from a boundary
      * @throws {Error} If the request is invalid or the operation fails
      */
     getEvents(request: GetEventsRequest): Promise<Event[]>;
     /**
      * Get the latest event matching each criterion from one server-side read snapshot.
      *
-     * Use the returned contextPosition as SaveEvents.query.expectedPosition with
-     * the same combined criteria. Independent getEvents calls are not equivalent
-     * for multi-criterion command contexts because they observe separate snapshots.
+     * Pair the returned contextPosition with the same combined criteria as one
+     * SaveEventsV2 consistency observation. The position belongs to the complete
+     * OR query, not to an individual criterion.
      */
     getLatestByCriteria(request: GetLatestByCriteriaRequest): Promise<GetLatestByCriteriaResponse>;
     /**
@@ -248,6 +376,29 @@ export declare class EventStoreClient {
      * @returns gRPC stream that can be cancelled
      */
     subscribeToEvents(request: SubscribeRequest, onEvent: (event: Event) => Promise<void>, onError?: (error: Error) => void): grpc.ClientReadableStream<any>;
+    /**
+     * Read matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until you leave the loop or abort.
+     *
+     * Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with afterPosition.
+     */
+    query(request: QueryRequest, options?: CallOptions): AsyncGenerator<QueryResponse, void, void>;
+    private readQuery;
+    private mapQueryResponse;
+    /** Judge the events already in a boundary by a proposed rule. Saves nothing. */
+    dryRunRule(request: TryDefinitionRequest, options?: CallOptions): Promise<DryRunRuleResponse>;
+    /** Build a proposed view from the whole log and return its first rows. Saves nothing. */
+    previewView(request: TryDefinitionRequest, options?: CallOptions): Promise<PreviewViewResponse>;
+    /** Return the first requests that a proposed reaction would save now. Saves nothing. */
+    previewReaction(request: TryDefinitionRequest, options?: CallOptions): Promise<PreviewReactionResponse>;
+    private tryDefinition;
+    private requireRequest;
+    private grpcOptions;
+    private requestError;
+    private mapObservation;
+    private mapMissingIndexes;
+    private mapIndexFields;
     /**
      * Close the client connection and clean up resources
      */

@@ -11,7 +11,6 @@ A Node.js client library for interacting with the Orisun Event Store, providing 
 - **Multi-tenancy**: Support for boundary-based tenant isolation
 - **TypeScript Support**: Full TypeScript definitions included
 - **gRPC Communication**: High-performance gRPC protocol
-- **Authentication**: Built-in support for basic authentication
 - **Load Balancing**: Support for multiple hosts and DNS-based load balancing
 - **Resilience**: Built-in connection management and error handling
 - **Logging**: Configurable logging for debugging and monitoring
@@ -94,10 +93,6 @@ const client = new EventStoreClient({
   // Option 3: DNS-based load balancing
   // target: 'dns:///eventstore.example.com:5005',
   
-  // Authentication
-  username: 'admin',
-  password: 'changeit',
-  
   // Load balancing configuration
   loadBalancingPolicy: 'round_robin', // or 'pick_first'
   
@@ -130,7 +125,6 @@ const write = await client.saveEvents({
     subsetQuery: { criteria: [accountRootCriteria] }
   },
   events: [{
-    eventId: accountOpenedId,
     eventType: 'AccountOpened',
     data: { accountOpenedId, balance: 0 }
   }]
@@ -170,8 +164,6 @@ import { AdminClient, BoundaryStatus } from '@orisun/eventstore-client';
 const admin = new AdminClient({
   host: 'localhost',
   port: 5005,
-  username: 'admin',
-  password: 'changeit',
 });
 
 const {boundary: definition} = await admin.createBoundary({
@@ -204,9 +196,8 @@ const {boundaries} = await admin.listBoundaries();
 catalog entry. The operation appends a durable definition event; a duplicate
 name returns `ALREADY_EXISTS`. Placement is backend-specific:
 
-- PostgreSQL/YugabyteDB: `{ backend: 'postgres', namespace: '<schema>' }`
+- PostgreSQL: `{ backend: 'postgres', namespace: '<schema>' }`
 - SQLite: `{ backend: 'sqlite', namespace: '<boundary-name>' }`
-- FoundationDB: `{ backend: 'foundationdb', namespace: '<ORISUN_FDB_ROOT>' }`
 
 Failed provisioning is reported through `status === BoundaryStatus.FAILED` and
 `lastError`. The server retries failed definitions independently.
@@ -226,17 +217,19 @@ new EventStoreClient(options?: EventStoreClientOptions)
 - `port` (number): Server port (default: 5005)
 - `target` (string): Alternative to host:port. A fully qualified gRPC target string (e.g., 'dns:///eventstore.example.com:5005')
 - `credentials` (grpc.ChannelCredentials): gRPC credentials (default: insecure)
-- `username` (string): Authentication username (default: 'admin')
-- `password` (string): Authentication password (default: 'changeit')
 - `loadBalancingPolicy` (string): Load balancing strategy - 'round_robin' or 'pick_first' (default: 'round_robin')
 - `channelOptions` (grpc.ChannelOptions): Additional `@grpc/grpc-js` channel options. The client already sets Orisun's high-throughput defaults: 100 MB send/receive message size and a 1 MB HTTP/2 flow-control window. Values in `channelOptions` override those defaults.
 - `enableLogging` (boolean): Enable or disable logging (default: false)
 - `logger` (object): Custom logger implementation
   - Must implement `debug`, `info`, `warn`, and `error` methods
 
+The Orisun server has no users and does not authenticate requests. Restrict
+access with the network or with mutual TLS, passing the client certificate
+through `credentials`.
+
 ### High-throughput writes
 
-Use one `EventStoreClient` instance per target and let it reuse its single gRPC channel. The client caches Orisun auth tokens after the first authenticated response, so hot `saveEvents` calls should use the cached token path rather than repeatedly sending Basic credentials.
+Use one `EventStoreClient` instance per target and let it reuse its single gRPC channel.
 
 For burst imports or very high write volume, keep roughly 512-1024 `saveEvents` calls in flight instead of launching an unbounded number of concurrent RPCs. The server can process large bursts, but flooding one HTTP/2 connection with every pending write at once adds client-side scheduling and stream overhead.
 
@@ -278,7 +271,6 @@ const result = await client.saveEvents({
   },
   events: [
     {
-      eventId: 'order-456-shipped',
       eventType: 'OrderShipped',
       data: { order_id: 'order-456', customer_id: 'c-1', tracking_number: 'TRK123' },
       metadata: { source: 'shipping-service' }
@@ -376,6 +368,44 @@ const allStreamsSubscription = client.subscribeToEvents(
 subscription.cancel();
 ```
 
+##### query(request: QueryRequest, options?: CallOptions): AsyncGenerator<QueryResponse>
+
+Read pages, the latest match of each criterion, or the rows of a view. With `follow`, it delivers new
+events until you leave the loop. It needs Orisun v0.19.0 or later.
+
+```typescript
+const newest = client.query({
+  boundary: 'bank',
+  limit: 20,
+  view: { name: 'accounts', orderBy: [{ field: 'opened_on', descending: true }] }
+});
+for await (const response of newest) {
+  if (response.type === 'row') console.log(response.data);
+}
+```
+
+To stop a query that is waiting, pass an `AbortSignal` as `signal`. The loop then throws the reason of
+the signal. `timeoutMs` limits the whole query.
+
+##### dryRunRule, previewView, previewReaction
+
+See what a definition would do without saving it:
+
+```typescript
+const preview = await client.previewView({ boundary: 'bank', definition: accounts, limit: 10 });
+if (!preview.failure) {
+  await client.saveEventsV2({
+    boundary: 'bank',
+    events: [{ eventType: '$ViewDefined', data: accounts }],
+    // Refuses the save if a definition has changed since the preview.
+    consistency: preview.definitions && [preview.definitions]
+  });
+}
+```
+
+Set `needsRule: true` on an event to have the save refused unless a rule applies to it. Earlier servers
+ignore it, so check that `getServerInfo` reports `ServerCapability.DEFINITIONS` first.
+
 ##### healthCheck(): Promise<boolean>
 
 Check if the client can connect to the event store.
@@ -399,7 +429,6 @@ client.close();
 
 ```typescript
 interface Event {
-  eventId: string;
   eventType: string;
   data: any;
   metadata?: Record<string, any>;
@@ -408,7 +437,6 @@ interface Event {
 }
 
 interface EventToSave {
-  eventId: string;
   eventType: string;
   data: any;
   metadata?: Record<string, any>;
@@ -477,8 +505,6 @@ class AccountLedger {
     this.client = new EventStoreClient({
       host: 'localhost',
       port: 5005,
-      username: 'admin',
-      password: 'changeit'
     });
   }
 
@@ -509,7 +535,6 @@ class AccountLedger {
         subsetQuery: rootQuery
       },
       events: [{
-        eventId: accountOpenedId,
         eventType: 'AccountOpened',
         data: { accountOpenedId, balance: 0 }
       }]
@@ -537,7 +562,6 @@ class AccountLedger {
         subsetQuery: query
       },
       events: [{
-        eventId: moneyDebitedId,
         eventType: 'MoneyDebited',
         data: {
           moneyDebitedId,
@@ -563,8 +587,6 @@ class EventProcessor {
     this.client = new EventStoreClient({
       host: 'localhost',
       port: 5005,
-      username: 'admin',
-      password: 'changeit'
     });
   }
 
@@ -630,7 +652,6 @@ try {
       }
     },
     events: [{
-      eventId: '018f2d5e-2003-7000-8000-000000000003',
       eventType: 'MoneyDebited',
       data: {
         moneyDebitedId: '018f2d5e-2003-7000-8000-000000000003',
@@ -641,7 +662,7 @@ try {
     }]
   });
 } catch (error) {
-  if (error.message.includes('AlreadyExists')) {
+  if (error.originalError?.code === 6) { // ALREADY_EXISTS
     console.error('Concurrency conflict - re-read the context and retry');
   } else {
     console.error('Unexpected error:', error);
@@ -667,14 +688,6 @@ npm run example
 
 ```bash
 npm test
-```
-
-### Generating Protocol Buffers
-
-If you need to regenerate the protocol buffer definitions:
-
-```bash
-npm run generate-proto
 ```
 
 ## License

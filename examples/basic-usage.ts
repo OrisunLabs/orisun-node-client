@@ -14,8 +14,6 @@ async function basicUsageExample() {
         // Option 3: DNS-based load balancing
         // target: 'dns:///eventstore.example.com:5005',
 
-        username: 'admin',
-        password: 'changeit',
 
         // Load balancing policy
         loadBalancingPolicy: 'round_robin', // or 'pick_first'
@@ -47,7 +45,6 @@ async function basicUsageExample() {
 
         const events = [
             {
-                eventId: crypto.randomUUID(),
                 eventType: 'UserCreated',
                 data: {
                     userId,
@@ -60,7 +57,6 @@ async function basicUsageExample() {
                 }
             },
             {
-                eventId: crypto.randomUUID(),
                 eventType: 'UserEmailUpdated',
                 data: {
                     userId,
@@ -79,18 +75,17 @@ async function basicUsageExample() {
             criteria: [{tags: [{key: 'userId', value: userId}]}]
         };
 
-        // Save events. expectedPosition {-1, -1} asserts the context is empty
-        // (no prior events match the query) — CCC optimistic concurrency.
+        // Save events only if the user context is still empty.
         console.log(`Saving events for ${userId}...`);
-        const writeResult: WriteResult = await client.saveEvents({
+        const writeResult: WriteResult = await client.saveEventsV2({
             boundary: 'orisun_test_2',
-            query: {
-                expectedPosition: {
+            consistency: [{
+                position: {
                     commitPosition: -1,
                     preparePosition: -1
                 },
-                subsetQuery: userQuery
-            },
+                query: userQuery
+            }],
             events: events
         });
         console.log('Events saved successfully!');
@@ -108,7 +103,6 @@ async function basicUsageExample() {
         console.log(`Retrieved ${retrievedEvents.length} events:`);
         retrievedEvents.forEach((event, index) => {
             console.log(`Event ${index + 1}:`, {
-                eventId: event.eventId,
                 eventType: event.eventType,
                 data: event.data,
                 position: event.position,
@@ -126,7 +120,6 @@ async function basicUsageExample() {
             },
             async (event: Event) => {
                 console.log('Received event:', {
-                    eventId: event.eventId,
                     eventType: event.eventType,
                     data: event.data,
                     position: event.position

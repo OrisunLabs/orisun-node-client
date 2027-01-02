@@ -9,8 +9,6 @@ try {
     const client = new EventStoreClient({
         host: 'localhost',
         port: 5005,
-        username: 'test',
-        password: 'test'
     });
     console.log('✅ Successfully created EventStoreClient instance');
     console.log('Client type:', client);

@@ -28,14 +28,6 @@ export interface AdminClientOptions {
      */
     credentials?: grpc.ChannelCredentials;
     /**
-     * Authentication username
-     */
-    username?: string;
-    /**
-     * Authentication password
-     */
-    password?: string;
-    /**
      * Load balancing policy to use. Options: 'round_robin', 'pick_first'
      * - round_robin: Distributes requests across all available servers
      * - pick_first: Connects to the first available server
@@ -55,55 +47,6 @@ export interface AdminClientOptions {
      * Enable or disable logging
      */
     enableLogging?: boolean;
-}
-export interface AdminUser {
-    userId: string;
-    name: string;
-    username: string;
-    roles: string[];
-    createdAt: Date;
-    updatedAt: Date;
-}
-export interface CreateUserRequest {
-    name: string;
-    username: string;
-    password: string;
-    roles: string[];
-}
-export interface CreateUserResponse {
-    user: AdminUser;
-}
-export interface DeleteUserRequest {
-    userId: string;
-}
-export interface DeleteUserResponse {
-    success: boolean;
-}
-export interface ChangePasswordRequest {
-    userId: string;
-    currentPassword: string;
-    newPassword: string;
-}
-export interface ChangePasswordResponse {
-    success: boolean;
-}
-export interface ListUsersRequest {
-}
-export interface ListUsersResponse {
-    users: AdminUser[];
-}
-export interface ValidateCredentialsRequest {
-    username: string;
-    password: string;
-}
-export interface ValidateCredentialsResponse {
-    success: boolean;
-    user?: AdminUser;
-}
-export interface GetUserCountRequest {
-}
-export interface GetUserCountResponse {
-    count: number;
 }
 export interface GetEventCountRequest {
     boundary: string;
@@ -129,7 +72,6 @@ export interface BoundaryInfo {
     description: string;
     placement: BoundaryPlacement;
     status: BoundaryStatus;
-    existedBeforeCatalog: boolean;
     lastError: string;
     definitionPosition?: BoundaryPosition;
     statusPosition?: BoundaryPosition;
@@ -138,7 +80,6 @@ export interface CreateBoundaryRequest {
     name: string;
     description?: string;
     placement: BoundaryPlacement;
-    existedBeforeCatalog?: boolean;
 }
 export interface CreateBoundaryResponse {
     boundary: BoundaryInfo;
@@ -150,51 +91,14 @@ export interface GetBoundaryResponse {
     boundary: BoundaryInfo;
 }
 /**
- * AdminClient provides user management and administrative operations
+ * AdminClient provides boundary management and event counts
  */
 export declare class AdminClient {
     private client;
     private logger;
-    private credentials?;
     private disposed;
-    private cachedToken?;
     constructor(options?: AdminClientOptions);
-    /**
-     * Create metadata with authentication token or basic auth
-     * @param operation Optional description of the operation for logging
-     * @returns gRPC Metadata with authentication headers
-     */
-    private createAuthMetadata;
-    /**
-     * Set up metadata event listener to cache authentication tokens from response
-     * @param call The gRPC call object
-     * @param operation Optional description of the operation for logging
-     */
-    private setupTokenCaching;
-    /**
-     * Create a new user
-     */
-    createUser(request: CreateUserRequest): Promise<CreateUserResponse>;
-    /**
-     * Delete a user by ID
-     */
-    deleteUser(request: DeleteUserRequest): Promise<DeleteUserResponse>;
-    /**
-     * Change a user's password
-     */
-    changePassword(request: ChangePasswordRequest): Promise<ChangePasswordResponse>;
-    /**
-     * List all users
-     */
-    listUsers(request?: ListUsersRequest): Promise<ListUsersResponse>;
-    /**
-     * Validate user credentials
-     */
-    validateCredentials(request: ValidateCredentialsRequest): Promise<ValidateCredentialsResponse>;
-    /**
-     * Get total user count
-     */
-    getUserCount(request?: GetUserCountRequest): Promise<GetUserCountResponse>;
+    private logConnection;
     /**
      * Get event count for a boundary
      */

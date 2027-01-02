@@ -1,15 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-const crypto_1 = require("crypto");
 const src_1 = require("../src");
-async function testTokenCaching() {
-    console.log('🧪 Testing token caching with real gRPC server...\n');
-    // Create client with logging enabled to see token caching behavior
+async function testClient() {
+    console.log('🧪 Testing client with real gRPC server...\n');
+    // Create client with logging enabled
     const client = new src_1.EventStoreClient({
         host: 'localhost',
         port: 5005,
-        username: 'admin',
-        password: 'changeit',
         enableLogging: true,
         logger: {
             debug: (msg, ...args) => console.log(`🔍 DEBUG: ${msg}`, ...args),
@@ -19,37 +16,31 @@ async function testTokenCaching() {
         }
     });
     try {
-        console.log('1️⃣  Testing initial ping (should use basic auth)...');
+        console.log('1️⃣  Testing initial ping...');
         await client.ping();
         console.log('✅ Initial ping successful\n');
-        // console.log('2️⃣  Testing second ping (should use cached token)...');
+        // console.log('2️⃣  Testing second ping...');
         // await client.ping();
         // console.log('✅ Second ping successful\n');
-        console.log('3️⃣  Testing saveEvents (should use cached token)...');
+        console.log('3️⃣  Testing saveEvents...');
         const saveRequest = {
-            query: {
-                expectedPosition: {
-                    commitPosition: -1,
-                    preparePosition: -1
-                },
-            },
+            consistency: [],
             events: [
                 {
-                    eventId: (0, crypto_1.randomUUID)(),
-                    eventType: 'TokenTestEvent',
-                    data: { message: 'Testing token caching', timestamp: new Date().toISOString() },
+                    eventType: 'ClientTestEvent',
+                    data: { message: 'Client integration test', timestamp: new Date().toISOString() },
                     metadata: { source: 'integration-test' }
                 }
             ],
             boundary: 'orisun_admin'
         };
-        const saveResult = await client.saveEvents(saveRequest);
+        const saveResult = await client.saveEventsV2(saveRequest);
         console.log('✅ Save events successful');
         console.log(`📍 Log position: ${JSON.stringify(saveResult.logPosition)}\n`);
-        console.log('4️⃣  Testing getEvents (should use cached token)...');
+        console.log('4️⃣  Testing getEvents...');
         const getEventsRequest = {
             stream: {
-                name: 'test-token-caching-stream'
+                name: 'client-test-stream'
             },
             boundary: 'orisun_admin',
             count: 10
@@ -64,18 +55,12 @@ async function testTokenCaching() {
         console.log('5️⃣  Testing health check (should use ping)...');
         const isHealthy = await client.healthCheck();
         console.log(`✅ Health check result: ${isHealthy ? 'HEALTHY' : 'UNHEALTHY'}\n`);
-        console.log('🎉 All token caching tests passed!');
-        console.log('📋 Summary:');
-        console.log('   • Initial ping used basic auth');
-        console.log('   • Subsequent calls used cached token');
-        console.log('   • Token caching is working correctly');
+        console.log('🎉 All client tests passed!');
     }
     catch (error) {
-        console.error('❌ Token caching test failed:', error);
+        console.error('❌ Client test failed:', error);
         console.error('\n🔍 Possible issues:');
         console.error('   • Server not running on port 5005');
-        console.error('   • Authentication credentials incorrect');
-        console.error('   • Token extraction/caching logic issue');
         console.error('   • Network connectivity problem');
         throw error;
     }
@@ -85,7 +70,7 @@ async function testTokenCaching() {
     }
 }
 // Run the test
-testTokenCaching().catch((error) => {
+testClient().catch((error) => {
     console.error(error);
     process.exitCode = 1;
 });

@@ -78,28 +78,6 @@ class NoopLogger {
 }
 const ORISUN_DEFAULT_MAX_MESSAGE_SIZE = 100 * 1024 * 1024;
 const ORISUN_DEFAULT_FLOW_CONTROL_WINDOW = 1024 * 1024;
-/**
- * Helper function to parse Timestamp from protobuf
- */
-function parseTimestamp(timestamp) {
-    if (!timestamp) {
-        return new Date();
-    }
-    return new Date(Number(timestamp.seconds) * 1000 + Math.floor(timestamp.nanos / 1000000));
-}
-/**
- * Helper function to parse AdminUser from protobuf
- */
-function parseAdminUser(user) {
-    return {
-        userId: user.user_id,
-        name: user.name,
-        username: user.username,
-        roles: user.roles || [],
-        createdAt: parseTimestamp(user.created_at),
-        updatedAt: parseTimestamp(user.updated_at)
-    };
-}
 function parseBoundaryPosition(position) {
     if (!position) {
         return undefined;
@@ -118,21 +96,20 @@ function parseBoundaryInfo(boundary) {
             namespace: boundary.placement?.namespace || ''
         },
         status: String(boundary.status).replace('BOUNDARY_LIFECYCLE_STATUS_', ''),
-        existedBeforeCatalog: Boolean(boundary.existed_before_catalog),
         lastError: boundary.last_error || '',
         definitionPosition: parseBoundaryPosition(boundary.definition_position),
         statusPosition: parseBoundaryPosition(boundary.status_position)
     };
 }
 /**
- * AdminClient provides user management and administrative operations
+ * AdminClient provides boundary management and event counts
  */
 class AdminClient {
     constructor(options = {}) {
         this.disposed = false;
         // Validate options
         validateAdminClientOptions(options);
-        const { host = 'localhost', port = 5005, target, credentials = grpc.credentials.createInsecure(), username = 'admin', password = 'changeit', loadBalancingPolicy = 'round_robin', channelOptions: userChannelOptions = {}, logger, enableLogging = false } = options;
+        const { host = 'localhost', port = 5005, target, credentials = grpc.credentials.createInsecure(), loadBalancingPolicy = 'round_robin', channelOptions: userChannelOptions = {}, logger, enableLogging = false } = options;
         // Initialize logger
         this.logger = enableLogging ? (logger || console) : new NoopLogger();
         // Load the protobuf definition
@@ -172,10 +149,6 @@ class AdminClient {
             targetString = `${host}:${port}`;
         }
         this.client = new adminProto.orisun.Admin(targetString, credentials, channelOptions);
-        // Set up authentication metadata
-        this.credentials = new grpc.Metadata();
-        const auth = Buffer.from(`${username}:${password}`).toString('base64');
-        this.credentials.add('authorization', `Basic ${auth}`);
         // Set up logger
         this.logger = options.logger || {
             debug: () => {
@@ -190,305 +163,27 @@ class AdminClient {
         if (options.enableLogging) {
             this.logger.info('AdminClient initialized');
         }
-        // Perform mandatory health check immediately after connection
-        setImmediate(async () => {
-            if (this.disposed) {
-                return;
-            }
-            // Skip health check during testing
-            if (process.env.NODE_ENV === 'test') {
-                this.logger.info('Skipping health check during testing');
-                return;
-            }
-            try {
-                const isHealthy = await this.healthCheck();
-                if (!isHealthy) {
-                    const error = new Error('Admin connection health check failed');
-                    this.logger.error('Initial health check failed:', error);
-                    throw error;
-                }
-                this.logger.info('Initial health check passed - connection established');
-            }
-            catch (error) {
-                this.logger.error('Initial health check error:', error);
-                throw error;
-            }
-        });
-    }
-    /**
-     * Create metadata with authentication token or basic auth
-     * @param operation Optional description of the operation for logging
-     * @returns gRPC Metadata with authentication headers
-     */
-    createAuthMetadata(operation) {
-        const metadata = new grpc.Metadata();
-        if (this.cachedToken) {
-            metadata.add('x-auth-token', this.cachedToken);
-            this.logger.debug(`Using cached auth token${operation ? ` for ${operation}` : ''}`);
+        // Check the connection once the constructor has returned. This only logs:
+        // nobody could catch an error here, so it would end the process. A server
+        // that stays unreachable fails the calls that need it.
+        if (process.env.NODE_ENV !== 'test') {
+            setImmediate(() => this.logConnection());
         }
-        if (this.credentials) {
-            metadata.add('authorization', this.credentials.get('authorization')[0]);
-            this.logger.debug(`Using basic auth${operation ? ` for ${operation}` : ''}`);
-        }
-        return metadata;
     }
-    /**
-     * Set up metadata event listener to cache authentication tokens from response
-     * @param call The gRPC call object
-     * @param operation Optional description of the operation for logging
-     */
-    setupTokenCaching(call, operation) {
-        call.on('metadata', (metadata) => {
-            this.logger.debug('Response metadata:', metadata);
-            if (metadata) {
-                const tokens = metadata.get('x-auth-token');
-                if (tokens && tokens.length > 0) {
-                    this.cachedToken = tokens[0].toString();
-                    this.logger.debug(`Cached auth token from ${operation || 'response'}`);
-                }
-            }
-        });
-    }
-    /**
-     * Create a new user
-     */
-    async createUser(request) {
+    async logConnection() {
         if (this.disposed) {
-            throw new Error('Client has been disposed');
+            return;
         }
-        if (!request) {
-            throw new Error('CreateUserRequest cannot be null or undefined');
-        }
-        if (!request.name) {
-            throw new Error('Name is required');
-        }
-        if (!request.username) {
-            throw new Error('Username is required');
-        }
-        if (!request.password) {
-            throw new Error('Password is required');
-        }
-        if (!request.roles || !Array.isArray(request.roles)) {
-            throw new Error('Roles must be an array');
-        }
-        this.logger.debug(`Creating user '${request.username}'`);
-        const grpcRequest = {
-            name: request.name,
-            username: request.username,
-            password: request.password,
-            roles: request.roles
-        };
-        try {
-            const metadata = this.createAuthMetadata('create user');
-            const response = await new Promise((resolve, reject) => {
-                const call = this.client.createUser(grpcRequest, metadata, (error, response) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    resolve(response);
-                });
-                this.setupTokenCaching(call, 'create user response');
-            });
-            this.logger.info(`Successfully created user '${request.username}'`);
-            return {
-                user: parseAdminUser(response.user)
-            };
-        }
-        catch (error) {
-            this.logger.error(`Failed to create user:`, error);
-            throw new Error(`Failed to create user: ${error.message}`);
-        }
-    }
-    /**
-     * Delete a user by ID
-     */
-    async deleteUser(request) {
+        const healthy = await this.healthCheck();
+        // Closing the client also fails the check.
         if (this.disposed) {
-            throw new Error('Client has been disposed');
+            return;
         }
-        if (!request) {
-            throw new Error('DeleteUserRequest cannot be null or undefined');
+        if (healthy) {
+            this.logger.info('Initial health check passed - connection established');
         }
-        if (!request.userId) {
-            throw new Error('User ID is required');
-        }
-        this.logger.debug(`Deleting user '${request.userId}'`);
-        const grpcRequest = {
-            user_id: request.userId
-        };
-        try {
-            const metadata = this.createAuthMetadata('delete user');
-            const response = await new Promise((resolve, reject) => {
-                const call = this.client.deleteUser(grpcRequest, metadata, (error, response) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    resolve(response);
-                });
-                this.setupTokenCaching(call, 'delete user response');
-            });
-            this.logger.info(`Successfully deleted user '${request.userId}'`);
-            return {
-                success: response.success
-            };
-        }
-        catch (error) {
-            this.logger.error(`Failed to delete user:`, error);
-            throw new Error(`Failed to delete user: ${error.message}`);
-        }
-    }
-    /**
-     * Change a user's password
-     */
-    async changePassword(request) {
-        if (this.disposed) {
-            throw new Error('Client has been disposed');
-        }
-        if (!request) {
-            throw new Error('ChangePasswordRequest cannot be null or undefined');
-        }
-        if (!request.userId) {
-            throw new Error('User ID is required');
-        }
-        if (!request.currentPassword) {
-            throw new Error('Current password is required');
-        }
-        if (!request.newPassword) {
-            throw new Error('New password is required');
-        }
-        this.logger.debug(`Changing password for user '${request.userId}'`);
-        const grpcRequest = {
-            user_id: request.userId,
-            current_password: request.currentPassword,
-            new_password: request.newPassword
-        };
-        try {
-            const metadata = this.createAuthMetadata('change password');
-            const response = await new Promise((resolve, reject) => {
-                const call = this.client.changePassword(grpcRequest, metadata, (error, response) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    resolve(response);
-                });
-                this.setupTokenCaching(call, 'change password response');
-            });
-            this.logger.info(`Successfully changed password for user '${request.userId}'`);
-            return {
-                success: response.success
-            };
-        }
-        catch (error) {
-            this.logger.error(`Failed to change password:`, error);
-            throw new Error(`Failed to change password: ${error.message}`);
-        }
-    }
-    /**
-     * List all users
-     */
-    async listUsers(request = {}) {
-        if (this.disposed) {
-            throw new Error('Client has been disposed');
-        }
-        this.logger.debug('Listing users');
-        const grpcRequest = {};
-        try {
-            const metadata = this.createAuthMetadata('list users');
-            const response = await new Promise((resolve, reject) => {
-                const call = this.client.listUsers(grpcRequest, metadata, (error, response) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    resolve(response);
-                });
-                this.setupTokenCaching(call, 'list users response');
-            });
-            const users = response.users.map((user) => parseAdminUser(user));
-            this.logger.debug(`Successfully retrieved ${users.length} users`);
-            return { users };
-        }
-        catch (error) {
-            this.logger.error(`Failed to list users:`, error);
-            throw new Error(`Failed to list users: ${error.message}`);
-        }
-    }
-    /**
-     * Validate user credentials
-     */
-    async validateCredentials(request) {
-        if (this.disposed) {
-            throw new Error('Client has been disposed');
-        }
-        if (!request) {
-            throw new Error('ValidateCredentialsRequest cannot be null or undefined');
-        }
-        if (!request.username) {
-            throw new Error('Username is required');
-        }
-        if (!request.password) {
-            throw new Error('Password is required');
-        }
-        this.logger.debug(`Validating credentials for user '${request.username}'`);
-        const grpcRequest = {
-            username: request.username,
-            password: request.password
-        };
-        try {
-            const metadata = this.createAuthMetadata('validate credentials');
-            const response = await new Promise((resolve, reject) => {
-                const call = this.client.validateCredentials(grpcRequest, metadata, (error, response) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    resolve(response);
-                });
-                this.setupTokenCaching(call, 'validate credentials response');
-            });
-            this.logger.info(`Credentials validation for user '${request.username}': ${response.success ? 'success' : 'failed'}`);
-            return {
-                success: response.success,
-                user: response.user ? parseAdminUser(response.user) : undefined
-            };
-        }
-        catch (error) {
-            this.logger.error(`Failed to validate credentials:`, error);
-            throw new Error(`Failed to validate credentials: ${error.message}`);
-        }
-    }
-    /**
-     * Get total user count
-     */
-    async getUserCount(request = {}) {
-        if (this.disposed) {
-            throw new Error('Client has been disposed');
-        }
-        this.logger.debug('Getting user count');
-        const grpcRequest = {};
-        try {
-            const metadata = this.createAuthMetadata('get user count');
-            const response = await new Promise((resolve, reject) => {
-                const call = this.client.getUserCount(grpcRequest, metadata, (error, response) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    resolve(response);
-                });
-                this.setupTokenCaching(call, 'get user count response');
-            });
-            this.logger.debug(`User count: ${response.count}`);
-            return {
-                count: Number(response.count)
-            };
-        }
-        catch (error) {
-            this.logger.error(`Failed to get user count:`, error);
-            throw new Error(`Failed to get user count: ${error.message}`);
+        else {
+            this.logger.error('Initial health check failed');
         }
     }
     /**
@@ -509,16 +204,14 @@ class AdminClient {
             boundary: request.boundary
         };
         try {
-            const metadata = this.createAuthMetadata('get event count');
             const response = await new Promise((resolve, reject) => {
-                const call = this.client.getEventCount(grpcRequest, metadata, (error, response) => {
+                this.client.getEventCount(grpcRequest, (error, response) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-                this.setupTokenCaching(call, 'get event count response');
             });
             this.logger.debug(`Event count for boundary '${request.boundary}': ${response.count}`);
             return {
@@ -540,16 +233,14 @@ class AdminClient {
             throw new Error('Client has been disposed');
         }
         try {
-            const metadata = this.createAuthMetadata('list boundaries');
             const response = await new Promise((resolve, reject) => {
-                const call = this.client.listBoundaries({}, metadata, (error, value) => {
+                this.client.listBoundaries({}, (error, value) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, 'list boundaries response');
             });
             return { boundaries: (response.boundaries || []).map(parseBoundaryInfo) };
         }
@@ -567,16 +258,14 @@ class AdminClient {
             throw new Error('Boundary name is required');
         }
         try {
-            const metadata = this.createAuthMetadata('get boundary');
             const response = await new Promise((resolve, reject) => {
-                const call = this.client.getBoundary({ name }, metadata, (error, value) => {
+                this.client.getBoundary({ name }, (error, value) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, 'get boundary response');
             });
             return { boundary: parseBoundaryInfo(response.boundary) };
         }
@@ -603,19 +292,16 @@ class AdminClient {
                 backend: request.placement.backend,
                 namespace: request.placement.namespace
             },
-            existed_before_catalog: request.existedBeforeCatalog || false
         };
         try {
-            const metadata = this.createAuthMetadata(operation);
             const response = await new Promise((resolve, reject) => {
-                const call = this.client.createBoundary(grpcRequest, metadata, (error, value) => {
+                this.client.createBoundary(grpcRequest, (error, value) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, `${operation} response`);
             });
             return { boundary: parseBoundaryInfo(response.boundary) };
         }
@@ -661,7 +347,7 @@ class AdminClient {
         this.logger.debug('Performing health check');
         try {
             // Try to make a simple call to test connectivity
-            await this.getUserCount();
+            await this.listBoundaries();
             this.logger.debug('Health check successful');
             return true;
         }

@@ -2,11 +2,11 @@ import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import {promisify} from 'util';
 import * as path from 'path';
-import * as pb from './generated/eventstore_pb';
 
 // Client-friendly interfaces that match the expected API
 export interface Event {
-    eventId: string;
+    /** Empty for historical events without a recorded write context. */
+    writeId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
@@ -15,20 +15,25 @@ export interface Event {
 }
 
 export interface EventToSave {
-    eventId: string;
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
+    /**
+     * Refuse the save unless a rule applies to this event. Servers without
+     * ServerCapability.DEFINITIONS ignore it.
+     */
+    needsRule?: boolean;
 }
 
 export interface Position {
-    commitPosition: number;
-    preparePosition: number;
+    commitPosition: number | string;
+    preparePosition: number | string;
 }
 
 export interface Tag {
     key: string;
     value: string;
+    operator?: string;
 }
 
 export interface Criterion {
@@ -39,13 +44,24 @@ export interface Query {
     criteria: Criterion[];
 }
 
+/** Save a batch with one optional content-query condition. */
 export interface SaveEventsRequest {
+ boundary: string;
+ query: { expectedPosition: Position; subsetQuery?: Query; };
+ events: EventToSave[];
+}
+
+/** One complete query paired with its latest observed matching position. */
+export interface ConsistencyObservation {
+    query: Query;
+    position: Position;
+}
+
+/** An atomic event batch guarded by zero or more query-level observations. */
+export interface SaveEventsV2Request {
     boundary: string;
-    query: {
-        expectedPosition: Position;
-        subsetQuery?: Query;
-    };
     events: EventToSave[];
+    consistency?: ConsistencyObservation[];
 }
 
 export interface GetEventsRequest {
@@ -78,8 +94,137 @@ export interface SubscribeRequest {
     boundary: string;
 }
 
+export interface ViewOrder {
+    field: string;
+    descending?: boolean;
+}
+
+/** Counts the selected rows that also match its own query. */
+export interface ViewTotal {
+    query?: Query;
+    /** A field to add up. */
+    sum?: string;
+    /** Gives one total for each value of this field. */
+    by?: string;
+}
+
+export interface ViewRead {
+    name: string;
+    orderBy?: ViewOrder[];
+    /** Continue after the row with this cursor, in the same order. */
+    afterRow?: string;
+    /** Wait until the rows include every event up to this position. */
+    reached?: Position;
+    /** Cover every selected row, whatever limit and afterRow are. */
+    totals?: ViewTotal[];
+}
+
+export interface QueryRequest {
+    boundary: string;
+    /** Selects every application event if it is left out. With view, it selects rows. */
+    query?: Query;
+    /** Exclusive, in the order of direction. */
+    afterPosition?: Position;
+    direction?: 'ASC' | 'DESC';
+    /** The most events or rows. Reads every match if it is left out. */
+    limit?: number;
+    /** Only the newest match of each criterion, from one snapshot. */
+    latestPerCriterion?: boolean;
+    /** Keep delivering new events until you stop reading. */
+    follow?: boolean;
+    /** With follow: allow one follower with this name in the boundary at a time. */
+    subscriberName?: string;
+    /** Read the rows of a view instead of events. */
+    view?: ViewRead;
+}
+
+export type QueryResponse =
+    | {type: 'event'; event: Event}
+    /** The result for one criterion, in request order. */
+    | {type: 'latest'; event?: Event}
+    /** The newest matching position, after every existing match. */
+    | {type: 'contextPosition'; position: Position}
+    | {type: 'row'; data: any; cursor: string}
+    /** total is the index of the total in the request. sum is a decimal in text. */
+    | {type: 'total'; total: number; by: string; count: number; sum: string};
+
+export interface CallOptions {
+    /** Fail if the whole call takes longer. There is no limit by default. */
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}
+
+export interface TryDefinitionRequest {
+    boundary: string;
+    /** The data of the event that would define it. */
+    definition: any;
+    /** The most violations, rows, or requests to return. 100 if it is left out. All are counted either way. */
+    limit?: number;
+}
+
+export interface DryRunRuleResponse {
+    /** Events that the rule judges, and those of them that break it. */
+    evaluated: number;
+    rejected: number;
+    /** The earliest rejected events. */
+    violations: {position: Position; reason: string}[];
+    /** Fields that the rule reads but that no judged event has. */
+    unseenFields: string[];
+    /** The fields of each event index that the rule needs and the boundary lacks. */
+    missingIndexes: IndexField[][];
+}
+
+export interface PreviewViewResponse {
+    /** The first rows in order of their key. */
+    rows: any[];
+    count: number;
+    /** The event that would stop the view, and why. Empty if none does. */
+    failure: string;
+    missingIndexes: IndexField[][];
+    /** Save the view with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
+
+export interface PreviewReactionResponse {
+    /** Requests by row. A row that gives none has a problem instead. */
+    requests: {row: any; eventType: string; data?: any; problem: string}[];
+    /** Rows that are due now, and the others. */
+    due: number;
+    later: number;
+    /** Save the reaction with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
+
 export interface WriteResult {
+    writeId: string;
     logPosition: Position;
+}
+
+export interface GetWriteContextRequest {
+    boundary: string;
+    writeId: string;
+}
+
+export interface WriteContext {
+    writeId: string;
+    consistency: ConsistencyObservation[];
+}
+
+// Preserve int64 values outside JavaScript's safe integer range for CCC reuse.
+function positionValue(value: string | number): string | number {
+    const number = Number(value);
+    return Number.isSafeInteger(number) ? number : String(value);
+}
+
+function positionToGrpc(position?: Position): any {
+    return position && {commit_position: position.commitPosition, prepare_position: position.preparePosition};
+}
+
+function positionFromGrpc(position: any): Position {
+    return {
+        commitPosition: positionValue(position?.commit_position ?? '-1'),
+        preparePosition: positionValue(position?.prepare_position ?? '-1')
+    };
 }
 
 export enum ValueType {
@@ -149,8 +294,7 @@ export interface GetIndexResponse {
 export enum StorageBackend {
     UNSPECIFIED = 'STORAGE_BACKEND_UNSPECIFIED',
     POSTGRES = 'STORAGE_BACKEND_POSTGRES',
-    SQLITE = 'STORAGE_BACKEND_SQLITE',
-    FOUNDATIONDB = 'STORAGE_BACKEND_FOUNDATIONDB'
+    SQLITE = 'STORAGE_BACKEND_SQLITE'
 }
 
 export enum ServerCapability {
@@ -159,7 +303,9 @@ export enum ServerCapability {
     CATCH_UP_SUBSCRIPTIONS = 'SERVER_CAPABILITY_CATCH_UP_SUBSCRIPTIONS',
     INDEX_MANAGEMENT = 'SERVER_CAPABILITY_INDEX_MANAGEMENT',
     BOUNDARY_CATALOG = 'SERVER_CAPABILITY_BOUNDARY_CATALOG',
-    GRPC_HEALTH = 'SERVER_CAPABILITY_GRPC_HEALTH'
+    GRPC_HEALTH = 'SERVER_CAPABILITY_GRPC_HEALTH',
+    QUERY = 'SERVER_CAPABILITY_QUERY',
+    DEFINITIONS = 'SERVER_CAPABILITY_DEFINITIONS'
 }
 
 export interface ServerInfo {
@@ -207,14 +353,6 @@ export interface EventStoreClientOptions {
      * gRPC credentials for secure connections
      */
     credentials?: grpc.ChannelCredentials;
-    /**
-     * Authentication username
-     */
-    username?: string;
-    /**
-     * Authentication password
-     */
-    password?: string;
     /**
      * Load balancing policy to use. Options: 'round_robin', 'pick_first'
      * - round_robin: Distributes requests across all available servers
@@ -291,9 +429,7 @@ export class EventStoreClient {
     private client: any;
     private channel!: grpc.Channel;
     private logger: Logger;
-    private credentials?: grpc.Metadata;
     private disposed: boolean = false;
-    private cachedToken?: string;
 
     constructor(options: EventStoreClientOptions = {}) {
         // Validate options
@@ -304,8 +440,6 @@ export class EventStoreClient {
             port = 5005,
             target,
             credentials = grpc.credentials.createInsecure(),
-            username = 'admin',
-            password = 'changeit',
             loadBalancingPolicy = 'round_robin',
             channelOptions: userChannelOptions = {},
             logger,
@@ -365,11 +499,6 @@ export class EventStoreClient {
             channelOptions
         );
 
-        // Set up authentication metadata
-        this.credentials = new grpc.Metadata();
-        const auth = Buffer.from(`${username}:${password}`).toString('base64');
-        this.credentials.add('authorization', `Basic ${auth}`);
-
         // Set up logger
         this.logger = options.logger || {
             debug: () => {
@@ -386,83 +515,34 @@ export class EventStoreClient {
             this.logger.info('EventStoreClient initialized');
         }
 
-        // Perform mandatory health check immediately after connection
-        // Use setImmediate to perform health check after constructor completes
-        setImmediate(async () => {
-            // Skip health check if client has been disposed
-            if (this.disposed) {
-                return;
-            }
-
-            // Skip health check during testing
-            if (process.env.NODE_ENV === 'test') {
-                this.logger.info('Skipping health check during testing');
-                return;
-            }
-
-            try {
-                const isHealthy = await this.healthCheck();
-                if (!isHealthy) {
-                    const error = new Error('EventStore connection health check failed');
-                    this.logger.error('Initial health check failed:', error);
-                    throw error;
-                }
-                this.logger.info('Initial health check passed - connection established');
-            } catch (error) {
-                this.logger.error('Initial health check error:', error);
-                throw error;
-            }
-        });
+        // Check the connection once the constructor has returned. This only logs:
+        // nobody could catch an error here, so it would end the process. A server
+        // that stays unreachable fails the calls that need it.
+        if (process.env.NODE_ENV !== 'test') {
+            setImmediate(() => this.logConnection());
+        }
     }
 
-    /**
-     * Create metadata with authentication token or basic auth
-     * @param operation Optional description of the operation for logging
-     * @returns gRPC Metadata with authentication headers
-     */
-    private createAuthMetadata(operation?: string): grpc.Metadata {
-        const metadata = new grpc.Metadata();
-        if (this.cachedToken) {
-            metadata.add('x-auth-token', this.cachedToken);
-            this.logger.debug(`Using cached auth token${operation ? ` for ${operation}` : ''}`);
-        }
-        if (this.credentials) {
-            metadata.add('authorization', this.credentials.get('authorization')[0]);
-            this.logger.debug(`Using basic auth${operation ? ` for ${operation}` : ''}`);
-        }
-        return metadata;
-    }
-
-    /**
-     * Set up metadata event listener to cache authentication tokens from response
-     * @param call The gRPC call object
-     * @param operation Optional description of the operation for logging
-     */
-    private setupTokenCaching(call: any, operation?: string): void {
-        if (!call || typeof call.on !== 'function') {
+    private async logConnection(): Promise<void> {
+        if (this.disposed) {
             return;
         }
-
-        // In @grpc/grpc-js, we need to listen for the 'metadata' event on the call
-        call.on('metadata', (metadata: grpc.Metadata) => {
-            this.logger.debug('Response metadata:', metadata);
-
-            // Extract token from response headers if present
-            if (metadata) {
-                const tokens = metadata.get('x-auth-token');
-                if (tokens && tokens.length > 0) {
-                    // Convert MetadataValue (Buffer) to string
-                    this.cachedToken = tokens[0].toString();
-                    this.logger.debug(`Cached auth token from ${operation || 'response'}`);
-                }
-            }
-        });
+        const healthy = await this.healthCheck();
+        // Closing the client also fails the check.
+        if (this.disposed) {
+            return;
+        }
+        if (healthy) {
+            this.logger.info('Initial health check passed - connection established');
+        } else {
+            this.logger.error('Initial health check failed');
+        }
     }
 
     private mapEvent(event: any): Event {
         const position = {
-            commitPosition: Number(event.position?.commit_position || '0'),
-            preparePosition: Number(event.position?.prepare_position || '0')
+            commitPosition: positionValue(event.position?.commit_position || '0'),
+            preparePosition: positionValue(event.position?.prepare_position || '0')
         };
         const dateCreated = event.date_created
             ? new Date(Number(event.date_created.seconds || '0') * 1000 + Math.floor(Number(event.date_created.nanos || 0) / 1000000)).toISOString()
@@ -470,7 +550,7 @@ export class EventStoreClient {
 
         try {
             return {
-                eventId: event.event_id,
+                writeId: event.write_id || '',
                 eventType: event.event_type,
                 data: JSON.parse(event.data),
                 metadata: JSON.parse(event.metadata || '{}'),
@@ -480,7 +560,7 @@ export class EventStoreClient {
         } catch (parseError) {
             this.logger.error(`Failed to parse event data or metadata: ${(parseError as Error).message}`);
             return {
-                eventId: event.event_id,
+                writeId: event.write_id || '',
                 eventType: event.event_type,
                 data: event.data,
                 metadata: event.metadata || '{}',
@@ -490,34 +570,20 @@ export class EventStoreClient {
         }
     }
 
-    /**
-     * Save events to a stream
-     * @throws {Error} If the request is invalid or the operation fails
-     * @returns {Promise<WriteResult>} The write result containing the log position
-     */
-    async saveEvents(request: SaveEventsRequest): Promise<WriteResult> {
-        // Check if client is disposed
+    private validateSaveRequest(request: {boundary: string; events: EventToSave[]} | null | undefined, requestName: string): void {
         if (this.disposed) {
             throw new Error('Client has been disposed');
         }
-
         if (!request) {
-            throw new Error('SaveEventsRequest cannot be null or undefined');
+            throw new Error(`${requestName} cannot be null or undefined`);
         }
-
         if (!request.boundary) {
             throw new Error('Boundary is required');
         }
-
         if (!request.events || !Array.isArray(request.events) || request.events.length === 0) {
             throw new Error('At least one event is required');
         }
-
-        // Validate each event
         request.events.forEach((event, index) => {
-            if (!event.eventId) {
-                throw new Error(`Event at index ${index} is missing eventId`);
-            }
             if (!event.eventType) {
                 throw new Error(`Event at index ${index} is missing eventType`);
             }
@@ -525,72 +591,131 @@ export class EventStoreClient {
                 throw new Error(`Event at index ${index} is missing data`);
             }
         });
+    }
 
-        this.logger.debug(`Saving ${request.events.length} events`);
+    private grpcEvents(events: EventToSave[]): any[] {
+        return events.map(event => ({
+            event_type: event.eventType,
+            data: JSON.stringify(event.data),
+            metadata: JSON.stringify(event.metadata || {}),
+            ...(event.needsRule && {needs_rule: true})
+        }));
+    }
 
-        // Try using plain object approach instead of generated protobuf classes
-        const grpcRequest = {
-            boundary: request.boundary,
-            query: {
-                expected_position: request.query.expectedPosition ? {
-                    commit_position: request.query.expectedPosition.commitPosition,
-                    prepare_position: request.query.expectedPosition.preparePosition
-                } : null,
-                ...(request.query.subsetQuery && {subsetQuery: request.query.subsetQuery})
-            },
-            events: request.events.map(event => ({
-                event_id: event.eventId,
-                event_type: event.eventType,
-                data: JSON.stringify(event.data),
-                metadata: JSON.stringify(event.metadata || {})
-            }))
-        };
-
+    private async invokeSave(method: 'saveEvents' | 'saveEventsV2', grpcRequest: any, eventCount: number): Promise<WriteResult> {
         try {
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('save events');
-
-            // Use callback-based API to access response headers
+            const operation = method === 'saveEventsV2' ? 'save events v2' : 'save events';
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.saveEvents(grpcRequest, metadata, (error: any, response: any, responseMetadata: grpc.Metadata) => {
+                this.client[method](grpcRequest, (error: any, result: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
-
-                    resolve(response);
+                    resolve(result);
                 });
-
-                // Set up token caching from response metadata
-                this.setupTokenCaching(call, 'save events response');
             });
 
-            this.logger.info(`Successfully saved events`);
-
-            // Transform the gRPC response to match our interface
             return {
+                writeId: response.write_id || '',
                 logPosition: {
-                    commitPosition: Number(response.log_position?.commit_position || '0'),
-                    preparePosition: Number(response.log_position?.prepare_position || '0')
+                    commitPosition: positionValue(response.log_position?.commit_position ?? '0'),
+                    preparePosition: positionValue(response.log_position?.prepare_position ?? '0')
                 }
             };
         } catch (error) {
-            this.logger.error(`Failed to save events: `, error);
-
-            // Enhance error with context
-            const enhancedError = new Error(
-                `Failed to save events to stream: ${(error as Error).message}`
-            );
+            this.logger.error('Failed to save events:', error);
+            const enhancedError = new Error(`Failed to save events: ${(error as Error).message}`);
             enhancedError.stack = (error as Error).stack;
             (enhancedError as any).originalError = error;
-            (enhancedError as any).eventCount = request.events.length;
+            (enhancedError as any).eventCount = eventCount;
+            throw enhancedError;
+        }
+    }
 
+    /** Save a batch using the single-query client API. */
+    async saveEvents(request: SaveEventsRequest): Promise<WriteResult> {
+        this.validateSaveRequest(request, 'SaveEventsRequest');
+        const query = request.query?.subsetQuery;
+        return this.saveEventsV2({
+            boundary: request.boundary,
+            events: request.events,
+            consistency: query?.criteria?.length ? [{
+                query,
+                position: request.query.expectedPosition || {commitPosition: -1, preparePosition: -1}
+            }] : []
+        });
+    }
+
+    /**
+     * Save events after atomically validating every consistency observation.
+     */
+    async saveEventsV2(request: SaveEventsV2Request): Promise<WriteResult> {
+        this.validateSaveRequest(request, 'SaveEventsV2Request');
+
+        const consistency = request.consistency || [];
+        consistency.forEach((observation, observationIndex) => {
+            if (!observation?.query || !observation.position) {
+                throw new Error(`Consistency observation at index ${observationIndex} must include query and position`);
+            }
+            if (!Array.isArray(observation.query.criteria) || observation.query.criteria.length === 0) {
+                throw new Error(`Consistency observation at index ${observationIndex} must include at least one criterion`);
+            }
+            observation.query.criteria.forEach((criterion, criterionIndex) => {
+                if (!criterion || !Array.isArray(criterion.tags) || criterion.tags.length === 0) {
+                    throw new Error(`Criterion at index ${criterionIndex} in consistency observation ${observationIndex} must include at least one tag`);
+                }
+            });
+        });
+
+        const grpcRequest = {
+            boundary: request.boundary,
+            events: this.grpcEvents(request.events),
+            consistency: consistency.map(observation => ({
+                query: observation.query,
+                position: {
+                    commit_position: observation.position.commitPosition,
+                    prepare_position: observation.position.preparePosition
+                }
+            }))
+        };
+
+        return this.invokeSave('saveEventsV2', grpcRequest, request.events.length);
+    }
+
+    /** Retrieve the complete observations checked when a write committed. */
+    async getWriteContext(request: GetWriteContextRequest): Promise<WriteContext> {
+        if (this.disposed) throw new Error('Client has been disposed');
+        if (!request?.boundary || !request.writeId) {
+            throw new Error('Boundary and write ID are required');
+        }
+        try {
+            const response = await new Promise<any>((resolve, reject) => {
+                this.client.getWriteContext(
+                    {boundary: request.boundary, write_id: request.writeId},
+                    (error: any, result: any) => error ? reject(error) : resolve(result)
+                );
+            });
+            return {
+                writeId: response.write_id,
+                consistency: (response.consistency || []).map((observation: any) => ({
+                    query: observation.query,
+                    position: {
+                        commitPosition: positionValue(observation.position.commit_position),
+                        preparePosition: positionValue(observation.position.prepare_position)
+                    }
+                }))
+            };
+        } catch (error) {
+            const enhancedError = new Error(`Failed to get write context: ${(error as Error).message}`);
+            (enhancedError as any).originalError = error;
+            (enhancedError as any).boundary = request.boundary;
+            (enhancedError as any).writeId = request.writeId;
             throw enhancedError;
         }
     }
 
     /**
-     * Get events from a stream
+     * Get events from a boundary
      * @throws {Error} If the request is invalid or the operation fails
      */
     async getEvents(request: GetEventsRequest): Promise<Event[]> {
@@ -636,12 +761,8 @@ export class EventStoreClient {
         this.logger.debug(`Getting events with count: ${countValue}`);
 
         try {
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('get events');
-
-            // Use callback-based API to access response headers
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getEvents(grpcRequest, metadata, (error: any, response: any, responseMetadata: grpc.Metadata) => {
+                this.client.getEvents(grpcRequest, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
@@ -649,9 +770,6 @@ export class EventStoreClient {
 
                     resolve(response);
                 });
-
-                // Set up token caching from response metadata
-                this.setupTokenCaching(call, 'get events response');
             });
 
             if (!response || !response.events || response.events.length === 0) {
@@ -681,9 +799,9 @@ export class EventStoreClient {
     /**
      * Get the latest event matching each criterion from one server-side read snapshot.
      *
-     * Use the returned contextPosition as SaveEvents.query.expectedPosition with
-     * the same combined criteria. Independent getEvents calls are not equivalent
-     * for multi-criterion command contexts because they observe separate snapshots.
+     * Pair the returned contextPosition with the same combined criteria as one
+     * SaveEventsV2 consistency observation. The position belongs to the complete
+     * OR query, not to an individual criterion.
      */
     async getLatestByCriteria(request: GetLatestByCriteriaRequest): Promise<GetLatestByCriteriaResponse> {
         if (this.disposed) {
@@ -714,28 +832,24 @@ export class EventStoreClient {
         };
 
         try {
-            const metadata = this.createAuthMetadata('get latest by criteria');
-
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getLatestByCriteria(grpcRequest, metadata, (error: any, response: any) => {
+                this.client.getLatestByCriteria(grpcRequest, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-
-                this.setupTokenCaching(call, 'get latest by criteria response');
             });
 
             return {
                 results: (response.results || []).map((result: any) => ({
                     criterion: result.criterion,
-                    event: result.event && result.event.event_id ? this.mapEvent(result.event) : undefined
+                    event: result.event ? this.mapEvent(result.event) : undefined
                 })),
                 contextPosition: {
-                    commitPosition: Number(response.context_position?.commit_position || '-1'),
-                    preparePosition: Number(response.context_position?.prepare_position || '-1')
+                    commitPosition: positionValue(response.context_position?.commit_position || '-1'),
+                    preparePosition: positionValue(response.context_position?.prepare_position || '-1')
                 }
             };
         } catch (error) {
@@ -805,10 +919,7 @@ export class EventStoreClient {
                 grpcRequest.query = request.query;
             }
 
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('event subscription');
-            stream = this.client.catchUpSubscribeToEvents(grpcRequest, metadata);
-            this.setupTokenCaching(stream, 'event subscription response');
+            stream = this.client.catchUpSubscribeToEvents(grpcRequest);
 
         } catch (error) {
             this.logger.error(`Failed to create subscription: `, error);
@@ -833,13 +944,13 @@ export class EventStoreClient {
                 for await (const event of stream) {
                     try {
                         const parsedEvent: Event = {
-                            eventId: event.event_id,
+                            writeId: event.write_id || '',
                             eventType: event.event_type,
                             data: JSON.parse(event.data),
                             metadata: JSON.parse(event.metadata || '{}'),
                             position: {
-                                commitPosition: Number(event.position?.commit_position || '0'),
-                                preparePosition: Number(event.position?.prepare_position || '0')
+                                commitPosition: positionValue(event.position?.commit_position || '0'),
+                                preparePosition: positionValue(event.position?.prepare_position || '0')
                             },
                             dateCreated: event.date_created ? new Date(Number(event.date_created.seconds) * 1000 + Math.floor(event.date_created.nanos / 1000000)).toISOString() : new Date().toISOString()
                         };
@@ -855,8 +966,11 @@ export class EventStoreClient {
                         );
                         enhancedError.stack = (parseError as Error).stack;
                         (enhancedError as any).originalError = parseError;
-                        (enhancedError as any).eventId = event.eventId;
-                        (enhancedError as any).eventType = event.eventType;
+                        (enhancedError as any).eventType = event.event_type;
+                        (enhancedError as any).position = {
+                            commitPosition: positionValue(event.position?.commit_position || '0'),
+                            preparePosition: positionValue(event.position?.prepare_position || '0')
+                        };
 
                         if (onError) {
                             onError(enhancedError);
@@ -887,6 +1001,177 @@ export class EventStoreClient {
         })();
 
         return stream;
+    }
+
+    /**
+     * Read matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until you leave the loop or abort.
+     *
+     * Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with afterPosition.
+     */
+    query(request: QueryRequest, options: CallOptions = {}): AsyncGenerator<QueryResponse, void, void> {
+        this.requireRequest(request);
+        const {view} = request;
+        return this.readQuery(request.boundary, {
+            boundary: request.boundary,
+            query: request.query,
+            after_position: positionToGrpc(request.afterPosition),
+            direction: request.direction || 'ASC',
+            limit: request.limit || 0,
+            latest_per_criterion: request.latestPerCriterion || false,
+            follow: request.follow || false,
+            subscriber_name: request.subscriberName || '',
+            view: view && {
+                name: view.name,
+                order_by: (view.orderBy || []).map(({field, descending}) => ({field, descending: descending || false})),
+                after_row: view.afterRow || '',
+                reached: positionToGrpc(view.reached),
+                totals: (view.totals || []).map(({query, sum, by}) => ({query, sum: sum || '', by: by || ''}))
+            }
+        }, options);
+    }
+
+    private async *readQuery(boundary: string, grpcRequest: any, options: CallOptions): AsyncGenerator<QueryResponse, void, void> {
+        const {signal} = options;
+        signal?.throwIfAborted();
+        const stream: grpc.ClientReadableStream<any> = this.client.query(grpcRequest, this.grpcOptions(options));
+        const cancel = () => stream.cancel();
+        signal?.addEventListener('abort', cancel, {once: true});
+        // Cancelling makes the stream fail after the loop has stopped listening.
+        stream.on('error', () => {});
+        try {
+            for await (const response of stream) {
+                const mapped = this.mapQueryResponse(response);
+                if (mapped) yield mapped;
+            }
+        } catch (error) {
+            throw this.requestError('query', error, boundary, signal);
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+            stream.cancel();
+        }
+    }
+
+    private mapQueryResponse(response: any): QueryResponse | undefined {
+        switch (response.response) {
+            case 'event':
+                return {type: 'event', event: this.mapEvent(response.event)};
+            case 'latest':
+                return {type: 'latest', event: response.latest.event ? this.mapEvent(response.latest.event) : undefined};
+            case 'context_position':
+                return {type: 'contextPosition', position: positionFromGrpc(response.context_position)};
+            case 'row':
+                return {type: 'row', data: JSON.parse(response.row.data), cursor: response.row.cursor};
+            case 'total': {
+                const {total, by, count, sum} = response.total;
+                return {type: 'total', total, by, count: Number(count), sum};
+            }
+        }
+        return undefined;
+    }
+
+    /** Judge the events already in a boundary by a proposed rule. Saves nothing. */
+    async dryRunRule(request: TryDefinitionRequest, options: CallOptions = {}): Promise<DryRunRuleResponse> {
+        const response = await this.tryDefinition('dryRunRule', request, options);
+        return {
+            evaluated: Number(response.evaluated),
+            rejected: Number(response.rejected),
+            violations: (response.violations || []).map((violation: any) => ({
+                position: positionFromGrpc(violation.position), reason: violation.reason
+            })),
+            unseenFields: response.unseen_fields || [],
+            missingIndexes: this.mapMissingIndexes(response.missing_indexes)
+        };
+    }
+
+    /** Build a proposed view from the whole log and return its first rows. Saves nothing. */
+    async previewView(request: TryDefinitionRequest, options: CallOptions = {}): Promise<PreviewViewResponse> {
+        const response = await this.tryDefinition('previewView', request, options);
+        return {
+            rows: (response.rows || []).map((row: string) => JSON.parse(row)),
+            count: Number(response.count),
+            failure: response.failure || '',
+            missingIndexes: this.mapMissingIndexes(response.missing_indexes),
+            definitions: this.mapObservation(response.definitions)
+        };
+    }
+
+    /** Return the first requests that a proposed reaction would save now. Saves nothing. */
+    async previewReaction(request: TryDefinitionRequest, options: CallOptions = {}): Promise<PreviewReactionResponse> {
+        const response = await this.tryDefinition('previewReaction', request, options);
+        return {
+            requests: (response.requests || []).map((item: any) => ({
+                row: JSON.parse(item.row),
+                eventType: item.event_type,
+                data: item.data ? JSON.parse(item.data) : undefined,
+                problem: item.problem || ''
+            })),
+            due: Number(response.due),
+            later: Number(response.later),
+            definitions: this.mapObservation(response.definitions)
+        };
+    }
+
+    private async tryDefinition(
+        method: 'dryRunRule' | 'previewView' | 'previewReaction', request: TryDefinitionRequest, options: CallOptions
+    ): Promise<any> {
+        this.requireRequest(request);
+        if (!request.definition) {
+            throw new Error('Definition is required');
+        }
+        const {signal} = options;
+        signal?.throwIfAborted();
+        let cancel = () => {};
+        try {
+            return await new Promise<any>((resolve, reject) => {
+                const call = this.client[method]({
+                    boundary: request.boundary, definition: JSON.stringify(request.definition), limit: request.limit || 0
+                }, this.grpcOptions(options), (error: any, response: any) => error ? reject(error) : resolve(response));
+                cancel = () => call.cancel();
+                signal?.addEventListener('abort', cancel, {once: true});
+            });
+        } catch (error) {
+            throw this.requestError(method, error, request.boundary, signal);
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+        }
+    }
+
+    private requireRequest(request: {boundary: string}): void {
+        if (this.disposed) {
+            throw new Error('Client has been disposed');
+        }
+        if (!request?.boundary) {
+            throw new Error('Boundary is required');
+        }
+    }
+
+    private grpcOptions(options: CallOptions): any {
+        return options.timeoutMs === undefined ? {} : {deadline: Date.now() + options.timeoutMs};
+    }
+
+    private requestError(operation: string, error: unknown, boundary: string, signal?: AbortSignal): unknown {
+        if (signal?.aborted) {
+            return signal.reason;
+        }
+        this.logger.error(`Failed to ${operation}:`, error);
+        const enhancedError = new Error(`Failed to ${operation}: ${(error as Error).message}`);
+        (enhancedError as any).originalError = error;
+        (enhancedError as any).boundary = boundary;
+        return enhancedError;
+    }
+
+    private mapObservation(observation: any): ConsistencyObservation | undefined {
+        return observation ? {query: observation.query, position: positionFromGrpc(observation.position)} : undefined;
+    }
+
+    private mapMissingIndexes(indexes: any[]): IndexField[][] {
+        return (indexes || []).map(index => this.mapIndexFields(index.fields));
+    }
+
+    private mapIndexFields(fields: any[]): IndexField[] {
+        return (fields || []).map(field => ({jsonKey: field.json_key, valueType: field.value_type as ValueType}));
     }
 
     /**
@@ -935,12 +1220,8 @@ export class EventStoreClient {
         this.logger.debug('Pinging server');
 
         try {
-            // Create metadata with authentication
-            const metadata = this.createAuthMetadata('ping');
-
-            // Use callback-based API to access response headers
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.ping({}, metadata, (error: any, response: any) => {
+                this.client.ping({}, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
@@ -952,9 +1233,6 @@ export class EventStoreClient {
                         1000
                     );
                 });
-
-                // Set up token caching from response metadata
-                this.setupTokenCaching(call, 'ping response');
             });
 
             this.logger.debug('Ping successful');
@@ -974,17 +1252,14 @@ export class EventStoreClient {
         }
 
         try {
-            const metadata = this.createAuthMetadata('get server info');
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getServerInfo({}, metadata, (error: any, value: any) => {
+                this.client.getServerInfo({}, (error: any, value: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-
-                this.setupTokenCaching(call, 'get server info response');
             });
 
             return {
@@ -1040,18 +1315,14 @@ export class EventStoreClient {
         };
 
         try {
-            const metadata = this.createAuthMetadata('create index');
-
             await new Promise<any>((resolve, reject) => {
-                const call = this.client.createIndex(grpcRequest, metadata, (error: any, response: any) => {
+                this.client.createIndex(grpcRequest, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-
-                this.setupTokenCaching(call, 'create index response');
             });
 
             this.logger.info(`Successfully created index '${request.name}' for boundary '${request.boundary}'`);
@@ -1082,21 +1353,17 @@ export class EventStoreClient {
         this.logger.debug(`Dropping index '${request.name}' for boundary '${request.boundary}'`);
 
         try {
-            const metadata = this.createAuthMetadata('drop index');
-
             await new Promise<any>((resolve, reject) => {
-                const call = this.client.dropIndex({
+                this.client.dropIndex({
                     boundary: request.boundary,
                     name: request.name
-                }, metadata, (error: any, response: any) => {
+                }, (error: any, response: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(response);
                 });
-
-                this.setupTokenCaching(call, 'drop index response');
             });
 
             this.logger.info(`Successfully dropped index '${request.name}' for boundary '${request.boundary}'`);
@@ -1115,16 +1382,14 @@ export class EventStoreClient {
             throw new Error('Boundary is required');
         }
         try {
-            const metadata = this.createAuthMetadata('list indexes');
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.listIndexes({boundary}, metadata, (error: any, value: any) => {
+                this.client.listIndexes({boundary}, (error: any, value: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, 'list indexes response');
             });
             return {
                 indexes: (response.indexes || []).map((index: any) => this.mapIndexDefinition(index))
@@ -1146,16 +1411,14 @@ export class EventStoreClient {
             throw new Error('Index name is required');
         }
         try {
-            const metadata = this.createAuthMetadata('get index');
             const response = await new Promise<any>((resolve, reject) => {
-                const call = this.client.getIndex({boundary, name}, metadata, (error: any, value: any) => {
+                this.client.getIndex({boundary, name}, (error: any, value: any) => {
                     if (error) {
                         reject(error);
                         return;
                     }
                     resolve(value);
                 });
-                this.setupTokenCaching(call, 'get index response');
             });
             return {index: this.mapIndexDefinition(response.index)};
         } catch (error) {
@@ -1167,10 +1430,7 @@ export class EventStoreClient {
     private mapIndexDefinition(index: any): IndexDefinition {
         return {
             name: index.name,
-            fields: (index.fields || []).map((field: any) => ({
-                jsonKey: field.json_key,
-                valueType: field.value_type as ValueType
-            })),
+            fields: this.mapIndexFields(index.fields),
             conditions: (index.conditions || []).map((condition: any) => ({
                 key: condition.key,
                 operator: condition.operator,
