@@ -39,6 +39,10 @@ message EventToSave {
   string event_type = 2;
   string data = 3;
   string metadata = 4;
+  // Refuses the save with FAILED_PRECONDITION and the reason RULE_MISSING unless
+  // a rule applies to this event. Set it on requests that rules must answer. It
+  // is not stored. A server without SERVER_CAPABILITY_DEFINITIONS ignores it.
+  bool needs_rule = 5;
 }
 
 message Event {
@@ -150,6 +154,11 @@ enum ServerCapability {
   SERVER_CAPABILITY_INDEX_MANAGEMENT = 3;
   SERVER_CAPABILITY_BOUNDARY_CATALOG = 4;
   SERVER_CAPABILITY_GRPC_HEALTH = 5;
+  // The Query RPC, including views.
+  SERVER_CAPABILITY_QUERY = 6;
+  // Rules, functions, event types, views, and reactions as events; needs_rule;
+  // and DryRunRule, PreviewView, and PreviewReaction.
+  SERVER_CAPABILITY_DEFINITIONS = 7;
 }
 
 message GetServerInfoResponse {
@@ -182,6 +191,180 @@ message GetLatestByCriteriaResponse {
   // Max position across the events observed in the same read snapshot;
   // the not-exists sentinel (-1, -1) when nothing matched.
   Position context_position = 2;
+}
+
+// QueryRequest reads matching events once, or continuously with follow. With
+// view it reads the rows of a view instead.
+message QueryRequest {
+  string boundary = 1;
+  // No criteria select every event except system events, which a criterion has
+  // to name by type. With view, it selects rows by their fields.
+  Query query = 2;
+  // Exclusive, in the order of direction. Unset starts at the first event in
+  // that direction.
+  Position after_position = 3;
+  Direction direction = 4;
+  // The most events or rows. Zero reads every match.
+  uint32 limit = 5;
+  // Only the newest match of each criterion, all from one snapshot. Cannot be
+  // combined with after_position, DESC, limit, or follow.
+  bool latest_per_criterion = 6;
+  // Keep delivering new events until the call ends. Cannot be combined with
+  // DESC or limit.
+  bool follow = 7;
+  // With follow: allow one follower with this name in the boundary at a time.
+  string subscriber_name = 8;
+  // Only boundary, query, and limit can be combined with view.
+  ViewRead view = 9;
+}
+
+// ViewRead says how to read the rows of a view, all from one snapshot.
+message ViewRead {
+  string name = 1;
+  // Rows that are equal in all of it follow the key of the view. A row without
+  // a field comes before those that have it.
+  repeated ViewOrder order_by = 2;
+  // Continue after the row with this cursor, in the same order.
+  string after_row = 3;
+  // Wait until the rows include every event up to this position, such as the one
+  // that a save returned.
+  Position reached = 4;
+  // Totals cover every selected row, whatever limit and after_row are.
+  repeated ViewTotal totals = 5;
+}
+
+message ViewOrder {
+  string field = 1;
+  bool descending = 2;
+}
+
+// ViewTotal counts the selected rows that also match its own query.
+message ViewTotal {
+  Query query = 1;
+  // A field to add up. Rows without it add nothing.
+  string sum = 2;
+  // Gives one total for each value of this field.
+  string by = 3;
+}
+
+// One row of a view.
+message ViewRow {
+  // A JSON object.
+  string data = 1;
+  // Continues a read after this row.
+  string cursor = 2;
+}
+
+message ViewTotalResult {
+  // Index of the total in the request.
+  uint32 total = 1;
+  string by = 2;
+  int64 count = 3;
+  // A decimal in text. Empty if the request names no field to add up.
+  string sum = 4;
+}
+
+// LatestMatch is the result for one criterion. Results arrive in the order of
+// the criteria, one for each.
+message LatestMatch {
+  // Unset when no event matches the criterion.
+  Event event = 1;
+}
+
+message QueryResponse {
+  oneof response {
+    Event event = 1;
+    LatestMatch latest = 2;
+    // The newest matching position, or (-1, -1). Use it with the same query as an
+    // observation of the next save. It arrives once, after every existing match.
+    // It is left out when limit ended the read, or when a descending read began
+    // at a position, because newer matches may then be unseen.
+    //
+    // For a view it is the last event that the rows include. It arrives last, and
+    // it is not an observation.
+    Position context_position = 3;
+    // Rows come before totals.
+    ViewRow row = 4;
+    ViewTotalResult total = 5;
+  }
+}
+
+// An index that a definition needs and the boundary lacks.
+message MissingIndex {
+  repeated IndexField fields = 1;
+}
+
+message DryRunRuleRequest {
+  string boundary = 1;
+  // The data of a $RuleDefined event, as JSON.
+  string definition = 2;
+  // The most violations to return. All are counted.
+  uint32 limit = 3;
+}
+
+message RuleViolation {
+  Position position = 1;
+  string reason = 2;
+}
+
+message DryRunRuleResponse {
+  // Events that the rule judges, and those of them that break it.
+  int64 evaluated = 1;
+  int64 rejected = 2;
+  // The earliest rejected events.
+  repeated RuleViolation violations = 3;
+  // Fields that the rule reads but that no judged event has. They may be
+  // misspelled.
+  repeated string unseen_fields = 4;
+  repeated MissingIndex missing_indexes = 5;
+}
+
+message PreviewViewRequest {
+  string boundary = 1;
+  // The data of a $ViewDefined event, as JSON.
+  string definition = 2;
+  // The most rows to return. All are counted.
+  uint32 limit = 3;
+}
+
+message PreviewViewResponse {
+  // The first rows in order of their key, each a JSON object.
+  repeated string rows = 1;
+  int64 count = 2;
+  // The event that would stop the view, and why. Empty if none does. The rows are
+  // then those from before it.
+  string failure = 3;
+  repeated MissingIndex missing_indexes = 4;
+  // Observes every definition that the preview relied on. Save the view with it to
+  // be refused if one of them has changed since.
+  ConsistencyObservation definitions = 5;
+}
+
+message PreviewReactionRequest {
+  string boundary = 1;
+  // The data of a $ReactionDefined event, as JSON. Its view must be defined.
+  string definition = 2;
+  // The most requests to return.
+  uint32 limit = 3;
+}
+
+// The request for one row. Rules have not judged it.
+message PreviewedRequest {
+  // The row, as JSON.
+  string row = 1;
+  string event_type = 2;
+  string data = 3;
+  // Why there is no request for the row. Empty if there is one.
+  string problem = 4;
+}
+
+message PreviewReactionResponse {
+  repeated PreviewedRequest requests = 1;
+  // Rows that are due now, and the others.
+  int64 due = 2;
+  int64 later = 3;
+  // As in PreviewViewResponse.
+  ConsistencyObservation definitions = 4;
 }
 
 enum ValueType {
@@ -267,6 +450,15 @@ service EventStore {
   rpc GetEvents(GetEventsRequest) returns (GetEventsResponse) {}
   rpc GetLatestByCriteria(GetLatestByCriteriaRequest) returns (GetLatestByCriteriaResponse) {}
   rpc CatchUpSubscribeToEvents(CatchUpSubscribeToEventStoreRequest) returns (stream Event) {}
+  // Read events page by page, the latest per criterion, or continuously; or read
+  // the rows of a view.
+  rpc Query(QueryRequest) returns (stream QueryResponse) {}
+  // Judge the history of a boundary by a proposed rule. Saves nothing.
+  rpc DryRunRule(DryRunRuleRequest) returns (DryRunRuleResponse) {}
+  // Build a proposed view from the whole log and show its rows. Saves nothing.
+  rpc PreviewView(PreviewViewRequest) returns (PreviewViewResponse) {}
+  // Show the requests that a proposed reaction would save now. Saves nothing.
+  rpc PreviewReaction(PreviewReactionRequest) returns (PreviewReactionResponse) {}
   rpc Ping(PingRequest) returns (PingResponse) {}
   rpc GetServerInfo(GetServerInfoRequest) returns (GetServerInfoResponse) {}
   rpc CreateIndex(CreateIndexRequest) returns (CreateIndexResponse) {}

@@ -18,6 +18,11 @@ export interface EventToSave {
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
+    /**
+     * Refuse the save unless a rule applies to this event. Servers without
+     * ServerCapability.DEFINITIONS ignore it.
+     */
+    needsRule?: boolean;
 }
 
 export interface Position {
@@ -89,6 +94,107 @@ export interface SubscribeRequest {
     boundary: string;
 }
 
+export interface ViewOrder {
+    field: string;
+    descending?: boolean;
+}
+
+/** Counts the selected rows that also match its own query. */
+export interface ViewTotal {
+    query?: Query;
+    /** A field to add up. */
+    sum?: string;
+    /** Gives one total for each value of this field. */
+    by?: string;
+}
+
+export interface ViewRead {
+    name: string;
+    orderBy?: ViewOrder[];
+    /** Continue after the row with this cursor, in the same order. */
+    afterRow?: string;
+    /** Wait until the rows include every event up to this position. */
+    reached?: Position;
+    /** Cover every selected row, whatever limit and afterRow are. */
+    totals?: ViewTotal[];
+}
+
+export interface QueryRequest {
+    boundary: string;
+    /** Selects every application event if it is left out. With view, it selects rows. */
+    query?: Query;
+    /** Exclusive, in the order of direction. */
+    afterPosition?: Position;
+    direction?: 'ASC' | 'DESC';
+    /** The most events or rows. Reads every match if it is left out. */
+    limit?: number;
+    /** Only the newest match of each criterion, from one snapshot. */
+    latestPerCriterion?: boolean;
+    /** Keep delivering new events until you stop reading. */
+    follow?: boolean;
+    /** With follow: allow one follower with this name in the boundary at a time. */
+    subscriberName?: string;
+    /** Read the rows of a view instead of events. */
+    view?: ViewRead;
+}
+
+export type QueryResponse =
+    | {type: 'event'; event: Event}
+    /** The result for one criterion, in request order. */
+    | {type: 'latest'; event?: Event}
+    /** The newest matching position, after every existing match. */
+    | {type: 'contextPosition'; position: Position}
+    | {type: 'row'; data: any; cursor: string}
+    /** total is the index of the total in the request. sum is a decimal in text. */
+    | {type: 'total'; total: number; by: string; count: number; sum: string};
+
+export interface CallOptions {
+    /** Fail if the whole call takes longer. There is no limit by default. */
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}
+
+export interface TryDefinitionRequest {
+    boundary: string;
+    /** The data of the event that would define it. */
+    definition: any;
+    /** The most violations, rows, or requests to return. Returns only the counts if it is left out. */
+    limit?: number;
+}
+
+export interface DryRunRuleResponse {
+    /** Events that the rule judges, and those of them that break it. */
+    evaluated: number;
+    rejected: number;
+    /** The earliest rejected events. */
+    violations: {position: Position; reason: string}[];
+    /** Fields that the rule reads but that no judged event has. */
+    unseenFields: string[];
+    /** The fields of each event index that the rule needs and the boundary lacks. */
+    missingIndexes: IndexField[][];
+}
+
+export interface PreviewViewResponse {
+    /** The first rows in order of their key. */
+    rows: any[];
+    count: number;
+    /** The event that would stop the view, and why. Empty if none does. */
+    failure: string;
+    missingIndexes: IndexField[][];
+    /** Save the view with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
+
+export interface PreviewReactionResponse {
+    /** Requests by row. A row that gives none has a problem instead. */
+    requests: {row: any; eventType: string; data?: any; problem: string}[];
+    /** Rows that are due now, and the others. */
+    due: number;
+    later: number;
+    /** Save the reaction with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
+
 export interface WriteResult {
     writeId: string;
     logPosition: Position;
@@ -108,6 +214,17 @@ export interface WriteContext {
 function positionValue(value: string | number): string | number {
     const number = Number(value);
     return Number.isSafeInteger(number) ? number : String(value);
+}
+
+function positionToGrpc(position?: Position): any {
+    return position && {commit_position: position.commitPosition, prepare_position: position.preparePosition};
+}
+
+function positionFromGrpc(position: any): Position {
+    return {
+        commitPosition: positionValue(position?.commit_position ?? '-1'),
+        preparePosition: positionValue(position?.prepare_position ?? '-1')
+    };
 }
 
 export enum ValueType {
@@ -186,7 +303,9 @@ export enum ServerCapability {
     CATCH_UP_SUBSCRIPTIONS = 'SERVER_CAPABILITY_CATCH_UP_SUBSCRIPTIONS',
     INDEX_MANAGEMENT = 'SERVER_CAPABILITY_INDEX_MANAGEMENT',
     BOUNDARY_CATALOG = 'SERVER_CAPABILITY_BOUNDARY_CATALOG',
-    GRPC_HEALTH = 'SERVER_CAPABILITY_GRPC_HEALTH'
+    GRPC_HEALTH = 'SERVER_CAPABILITY_GRPC_HEALTH',
+    QUERY = 'SERVER_CAPABILITY_QUERY',
+    DEFINITIONS = 'SERVER_CAPABILITY_DEFINITIONS'
 }
 
 export interface ServerInfo {
@@ -483,7 +602,8 @@ export class EventStoreClient {
         return events.map(event => ({
             event_type: event.eventType,
             data: JSON.stringify(event.data),
-            metadata: JSON.stringify(event.metadata || {})
+            metadata: JSON.stringify(event.metadata || {}),
+            ...(event.needsRule && {needs_rule: true})
         }));
     }
 
@@ -889,6 +1009,177 @@ export class EventStoreClient {
     }
 
     /**
+     * Read matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until you leave the loop or abort.
+     *
+     * Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with afterPosition.
+     */
+    query(request: QueryRequest, options: CallOptions = {}): AsyncGenerator<QueryResponse, void, void> {
+        this.requireRequest(request);
+        const {view} = request;
+        return this.readQuery(request.boundary, {
+            boundary: request.boundary,
+            query: request.query,
+            after_position: positionToGrpc(request.afterPosition),
+            direction: request.direction || 'ASC',
+            limit: request.limit || 0,
+            latest_per_criterion: request.latestPerCriterion || false,
+            follow: request.follow || false,
+            subscriber_name: request.subscriberName || '',
+            view: view && {
+                name: view.name,
+                order_by: (view.orderBy || []).map(({field, descending}) => ({field, descending: descending || false})),
+                after_row: view.afterRow || '',
+                reached: positionToGrpc(view.reached),
+                totals: (view.totals || []).map(({query, sum, by}) => ({query, sum: sum || '', by: by || ''}))
+            }
+        }, options);
+    }
+
+    private async *readQuery(boundary: string, grpcRequest: any, options: CallOptions): AsyncGenerator<QueryResponse, void, void> {
+        const {signal} = options;
+        signal?.throwIfAborted();
+        const stream: grpc.ClientReadableStream<any> = this.client.query(grpcRequest, this.grpcOptions(options));
+        const cancel = () => stream.cancel();
+        signal?.addEventListener('abort', cancel, {once: true});
+        // Cancelling makes the stream fail after the loop has stopped listening.
+        stream.on('error', () => {});
+        try {
+            for await (const response of stream) {
+                const mapped = this.mapQueryResponse(response);
+                if (mapped) yield mapped;
+            }
+        } catch (error) {
+            throw this.requestError('query', error, boundary, signal);
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+            stream.cancel();
+        }
+    }
+
+    private mapQueryResponse(response: any): QueryResponse | undefined {
+        switch (response.response) {
+            case 'event':
+                return {type: 'event', event: this.mapEvent(response.event)};
+            case 'latest':
+                return {type: 'latest', event: response.latest.event ? this.mapEvent(response.latest.event) : undefined};
+            case 'context_position':
+                return {type: 'contextPosition', position: positionFromGrpc(response.context_position)};
+            case 'row':
+                return {type: 'row', data: JSON.parse(response.row.data), cursor: response.row.cursor};
+            case 'total': {
+                const {total, by, count, sum} = response.total;
+                return {type: 'total', total, by, count: Number(count), sum};
+            }
+        }
+        return undefined;
+    }
+
+    /** Judge the events already in a boundary by a proposed rule. Saves nothing. */
+    async dryRunRule(request: TryDefinitionRequest, options: CallOptions = {}): Promise<DryRunRuleResponse> {
+        const response = await this.tryDefinition('dryRunRule', request, options);
+        return {
+            evaluated: Number(response.evaluated),
+            rejected: Number(response.rejected),
+            violations: (response.violations || []).map((violation: any) => ({
+                position: positionFromGrpc(violation.position), reason: violation.reason
+            })),
+            unseenFields: response.unseen_fields || [],
+            missingIndexes: this.mapMissingIndexes(response.missing_indexes)
+        };
+    }
+
+    /** Build a proposed view from the whole log and return its first rows. Saves nothing. */
+    async previewView(request: TryDefinitionRequest, options: CallOptions = {}): Promise<PreviewViewResponse> {
+        const response = await this.tryDefinition('previewView', request, options);
+        return {
+            rows: (response.rows || []).map((row: string) => JSON.parse(row)),
+            count: Number(response.count),
+            failure: response.failure || '',
+            missingIndexes: this.mapMissingIndexes(response.missing_indexes),
+            definitions: this.mapObservation(response.definitions)
+        };
+    }
+
+    /** Return the first requests that a proposed reaction would save now. Saves nothing. */
+    async previewReaction(request: TryDefinitionRequest, options: CallOptions = {}): Promise<PreviewReactionResponse> {
+        const response = await this.tryDefinition('previewReaction', request, options);
+        return {
+            requests: (response.requests || []).map((item: any) => ({
+                row: JSON.parse(item.row),
+                eventType: item.event_type,
+                data: item.data ? JSON.parse(item.data) : undefined,
+                problem: item.problem || ''
+            })),
+            due: Number(response.due),
+            later: Number(response.later),
+            definitions: this.mapObservation(response.definitions)
+        };
+    }
+
+    private async tryDefinition(
+        method: 'dryRunRule' | 'previewView' | 'previewReaction', request: TryDefinitionRequest, options: CallOptions
+    ): Promise<any> {
+        this.requireRequest(request);
+        if (!request.definition) {
+            throw new Error('Definition is required');
+        }
+        const {signal} = options;
+        signal?.throwIfAborted();
+        let cancel = () => {};
+        try {
+            return await new Promise<any>((resolve, reject) => {
+                const call = this.client[method]({
+                    boundary: request.boundary, definition: JSON.stringify(request.definition), limit: request.limit || 0
+                }, this.grpcOptions(options), (error: any, response: any) => error ? reject(error) : resolve(response));
+                cancel = () => call.cancel();
+                signal?.addEventListener('abort', cancel, {once: true});
+            });
+        } catch (error) {
+            throw this.requestError(method, error, request.boundary, signal);
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+        }
+    }
+
+    private requireRequest(request: {boundary: string}): void {
+        if (this.disposed) {
+            throw new Error('Client has been disposed');
+        }
+        if (!request?.boundary) {
+            throw new Error('Boundary is required');
+        }
+    }
+
+    private grpcOptions(options: CallOptions): any {
+        return options.timeoutMs === undefined ? {} : {deadline: Date.now() + options.timeoutMs};
+    }
+
+    private requestError(operation: string, error: unknown, boundary: string, signal?: AbortSignal): unknown {
+        if (signal?.aborted) {
+            return signal.reason;
+        }
+        this.logger.error(`Failed to ${operation}:`, error);
+        const enhancedError = new Error(`Failed to ${operation}: ${(error as Error).message}`);
+        (enhancedError as any).originalError = error;
+        (enhancedError as any).boundary = boundary;
+        return enhancedError;
+    }
+
+    private mapObservation(observation: any): ConsistencyObservation | undefined {
+        return observation ? {query: observation.query, position: positionFromGrpc(observation.position)} : undefined;
+    }
+
+    private mapMissingIndexes(indexes: any[]): IndexField[][] {
+        return (indexes || []).map(index => this.mapIndexFields(index.fields));
+    }
+
+    private mapIndexFields(fields: any[]): IndexField[] {
+        return (fields || []).map(field => ({jsonKey: field.json_key, valueType: field.value_type as ValueType}));
+    }
+
+    /**
      * Close the client connection and clean up resources
      */
     close(): void {
@@ -1144,10 +1435,7 @@ export class EventStoreClient {
     private mapIndexDefinition(index: any): IndexDefinition {
         return {
             name: index.name,
-            fields: (index.fields || []).map((field: any) => ({
-                jsonKey: field.json_key,
-                valueType: field.value_type as ValueType
-            })),
+            fields: this.mapIndexFields(index.fields),
             conditions: (index.conditions || []).map((condition: any) => ({
                 key: condition.key,
                 operator: condition.operator,

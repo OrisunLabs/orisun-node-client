@@ -12,6 +12,11 @@ export interface EventToSave {
     eventType: string;
     data: any;
     metadata?: Record<string, any>;
+    /**
+     * Refuse the save unless a rule applies to this event. Servers without
+     * ServerCapability.DEFINITIONS ignore it.
+     */
+    needsRule?: boolean;
 }
 export interface Position {
     commitPosition: number | string;
@@ -72,6 +77,122 @@ export interface SubscribeRequest {
     query?: Query;
     subscriberName: string;
     boundary: string;
+}
+export interface ViewOrder {
+    field: string;
+    descending?: boolean;
+}
+/** Counts the selected rows that also match its own query. */
+export interface ViewTotal {
+    query?: Query;
+    /** A field to add up. */
+    sum?: string;
+    /** Gives one total for each value of this field. */
+    by?: string;
+}
+export interface ViewRead {
+    name: string;
+    orderBy?: ViewOrder[];
+    /** Continue after the row with this cursor, in the same order. */
+    afterRow?: string;
+    /** Wait until the rows include every event up to this position. */
+    reached?: Position;
+    /** Cover every selected row, whatever limit and afterRow are. */
+    totals?: ViewTotal[];
+}
+export interface QueryRequest {
+    boundary: string;
+    /** Selects every application event if it is left out. With view, it selects rows. */
+    query?: Query;
+    /** Exclusive, in the order of direction. */
+    afterPosition?: Position;
+    direction?: 'ASC' | 'DESC';
+    /** The most events or rows. Reads every match if it is left out. */
+    limit?: number;
+    /** Only the newest match of each criterion, from one snapshot. */
+    latestPerCriterion?: boolean;
+    /** Keep delivering new events until you stop reading. */
+    follow?: boolean;
+    /** With follow: allow one follower with this name in the boundary at a time. */
+    subscriberName?: string;
+    /** Read the rows of a view instead of events. */
+    view?: ViewRead;
+}
+export type QueryResponse = {
+    type: 'event';
+    event: Event;
+}
+/** The result for one criterion, in request order. */
+ | {
+    type: 'latest';
+    event?: Event;
+}
+/** The newest matching position, after every existing match. */
+ | {
+    type: 'contextPosition';
+    position: Position;
+} | {
+    type: 'row';
+    data: any;
+    cursor: string;
+}
+/** total is the index of the total in the request. sum is a decimal in text. */
+ | {
+    type: 'total';
+    total: number;
+    by: string;
+    count: number;
+    sum: string;
+};
+export interface CallOptions {
+    /** Fail if the whole call takes longer. There is no limit by default. */
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}
+export interface TryDefinitionRequest {
+    boundary: string;
+    /** The data of the event that would define it. */
+    definition: any;
+    /** The most violations, rows, or requests to return. Returns only the counts if it is left out. */
+    limit?: number;
+}
+export interface DryRunRuleResponse {
+    /** Events that the rule judges, and those of them that break it. */
+    evaluated: number;
+    rejected: number;
+    /** The earliest rejected events. */
+    violations: {
+        position: Position;
+        reason: string;
+    }[];
+    /** Fields that the rule reads but that no judged event has. */
+    unseenFields: string[];
+    /** The fields of each event index that the rule needs and the boundary lacks. */
+    missingIndexes: IndexField[][];
+}
+export interface PreviewViewResponse {
+    /** The first rows in order of their key. */
+    rows: any[];
+    count: number;
+    /** The event that would stop the view, and why. Empty if none does. */
+    failure: string;
+    missingIndexes: IndexField[][];
+    /** Save the view with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
+}
+export interface PreviewReactionResponse {
+    /** Requests by row. A row that gives none has a problem instead. */
+    requests: {
+        row: any;
+        eventType: string;
+        data?: any;
+        problem: string;
+    }[];
+    /** Rows that are due now, and the others. */
+    due: number;
+    later: number;
+    /** Save the reaction with this observation to adopt exactly what was previewed. */
+    definitions?: ConsistencyObservation;
 }
 export interface WriteResult {
     writeId: string;
@@ -148,7 +269,9 @@ export declare enum ServerCapability {
     CATCH_UP_SUBSCRIPTIONS = "SERVER_CAPABILITY_CATCH_UP_SUBSCRIPTIONS",
     INDEX_MANAGEMENT = "SERVER_CAPABILITY_INDEX_MANAGEMENT",
     BOUNDARY_CATALOG = "SERVER_CAPABILITY_BOUNDARY_CATALOG",
-    GRPC_HEALTH = "SERVER_CAPABILITY_GRPC_HEALTH"
+    GRPC_HEALTH = "SERVER_CAPABILITY_GRPC_HEALTH",
+    QUERY = "SERVER_CAPABILITY_QUERY",
+    DEFINITIONS = "SERVER_CAPABILITY_DEFINITIONS"
 }
 export interface ServerInfo {
     version: string;
@@ -252,6 +375,29 @@ export declare class EventStoreClient {
      * @returns gRPC stream that can be cancelled
      */
     subscribeToEvents(request: SubscribeRequest, onEvent: (event: Event) => Promise<void>, onError?: (error: Error) => void): grpc.ClientReadableStream<any>;
+    /**
+     * Read matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until you leave the loop or abort.
+     *
+     * Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with afterPosition.
+     */
+    query(request: QueryRequest, options?: CallOptions): AsyncGenerator<QueryResponse, void, void>;
+    private readQuery;
+    private mapQueryResponse;
+    /** Judge the events already in a boundary by a proposed rule. Saves nothing. */
+    dryRunRule(request: TryDefinitionRequest, options?: CallOptions): Promise<DryRunRuleResponse>;
+    /** Build a proposed view from the whole log and return its first rows. Saves nothing. */
+    previewView(request: TryDefinitionRequest, options?: CallOptions): Promise<PreviewViewResponse>;
+    /** Return the first requests that a proposed reaction would save now. Saves nothing. */
+    previewReaction(request: TryDefinitionRequest, options?: CallOptions): Promise<PreviewReactionResponse>;
+    private tryDefinition;
+    private requireRequest;
+    private grpcOptions;
+    private requestError;
+    private mapObservation;
+    private mapMissingIndexes;
+    private mapIndexFields;
     /**
      * Close the client connection and clean up resources
      */

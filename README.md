@@ -368,6 +368,44 @@ const allStreamsSubscription = client.subscribeToEvents(
 subscription.cancel();
 ```
 
+##### query(request: QueryRequest, options?: CallOptions): AsyncGenerator<QueryResponse>
+
+Read pages, the latest match of each criterion, or the rows of a view. With `follow`, it delivers new
+events until you leave the loop. It needs Orisun v0.19.0 or later.
+
+```typescript
+const newest = client.query({
+  boundary: 'bank',
+  limit: 20,
+  view: { name: 'accounts', orderBy: [{ field: 'opened_on', descending: true }] }
+});
+for await (const response of newest) {
+  if (response.type === 'row') console.log(response.data);
+}
+```
+
+To stop a query that is waiting, pass an `AbortSignal` as `signal`. The loop then throws the reason of
+the signal. `timeoutMs` limits the whole query.
+
+##### dryRunRule, previewView, previewReaction
+
+See what a definition would do without saving it:
+
+```typescript
+const preview = await client.previewView({ boundary: 'bank', definition: accounts, limit: 10 });
+if (!preview.failure) {
+  await client.saveEventsV2({
+    boundary: 'bank',
+    events: [{ eventType: '$ViewDefined', data: accounts }],
+    // Refuses the save if a definition has changed since the preview.
+    consistency: preview.definitions && [preview.definitions]
+  });
+}
+```
+
+Set `needsRule: true` on an event to have the save refused unless a rule applies to it. Earlier servers
+ignore it, so check that `getServerInfo` reports `ServerCapability.DEFINITIONS` first.
+
 ##### healthCheck(): Promise<boolean>
 
 Check if the client can connect to the event store.
@@ -624,7 +662,7 @@ try {
     }]
   });
 } catch (error) {
-  if (error.message.includes('AlreadyExists')) {
+  if (error.originalError?.code === 6) { // ALREADY_EXISTS
     console.error('Concurrency conflict - re-read the context and retry');
   } else {
     console.error('Unexpected error:', error);

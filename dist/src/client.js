@@ -42,6 +42,15 @@ function positionValue(value) {
     const number = Number(value);
     return Number.isSafeInteger(number) ? number : String(value);
 }
+function positionToGrpc(position) {
+    return position && { commit_position: position.commitPosition, prepare_position: position.preparePosition };
+}
+function positionFromGrpc(position) {
+    return {
+        commitPosition: positionValue(position?.commit_position ?? '-1'),
+        preparePosition: positionValue(position?.prepare_position ?? '-1')
+    };
+}
 var ValueType;
 (function (ValueType) {
     ValueType["TEXT"] = "TEXT";
@@ -74,6 +83,8 @@ var ServerCapability;
     ServerCapability["INDEX_MANAGEMENT"] = "SERVER_CAPABILITY_INDEX_MANAGEMENT";
     ServerCapability["BOUNDARY_CATALOG"] = "SERVER_CAPABILITY_BOUNDARY_CATALOG";
     ServerCapability["GRPC_HEALTH"] = "SERVER_CAPABILITY_GRPC_HEALTH";
+    ServerCapability["QUERY"] = "SERVER_CAPABILITY_QUERY";
+    ServerCapability["DEFINITIONS"] = "SERVER_CAPABILITY_DEFINITIONS";
 })(ServerCapability || (exports.ServerCapability = ServerCapability = {}));
 /**
  * Validates client options and throws errors for invalid configurations
@@ -260,7 +271,8 @@ class EventStoreClient {
         return events.map(event => ({
             event_type: event.eventType,
             data: JSON.stringify(event.data),
-            metadata: JSON.stringify(event.metadata || {})
+            metadata: JSON.stringify(event.metadata || {}),
+            ...(event.needsRule && { needs_rule: true })
         }));
     }
     async invokeSave(method, grpcRequest, eventCount) {
@@ -603,6 +615,167 @@ class EventStoreClient {
         return stream;
     }
     /**
+     * Read matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until you leave the loop or abort.
+     *
+     * Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with afterPosition.
+     */
+    query(request, options = {}) {
+        this.requireRequest(request);
+        const { view } = request;
+        return this.readQuery(request.boundary, {
+            boundary: request.boundary,
+            query: request.query,
+            after_position: positionToGrpc(request.afterPosition),
+            direction: request.direction || 'ASC',
+            limit: request.limit || 0,
+            latest_per_criterion: request.latestPerCriterion || false,
+            follow: request.follow || false,
+            subscriber_name: request.subscriberName || '',
+            view: view && {
+                name: view.name,
+                order_by: (view.orderBy || []).map(({ field, descending }) => ({ field, descending: descending || false })),
+                after_row: view.afterRow || '',
+                reached: positionToGrpc(view.reached),
+                totals: (view.totals || []).map(({ query, sum, by }) => ({ query, sum: sum || '', by: by || '' }))
+            }
+        }, options);
+    }
+    async *readQuery(boundary, grpcRequest, options) {
+        const { signal } = options;
+        signal?.throwIfAborted();
+        const stream = this.client.query(grpcRequest, this.grpcOptions(options));
+        const cancel = () => stream.cancel();
+        signal?.addEventListener('abort', cancel, { once: true });
+        // Cancelling makes the stream fail after the loop has stopped listening.
+        stream.on('error', () => { });
+        try {
+            for await (const response of stream) {
+                const mapped = this.mapQueryResponse(response);
+                if (mapped)
+                    yield mapped;
+            }
+        }
+        catch (error) {
+            throw this.requestError('query', error, boundary, signal);
+        }
+        finally {
+            signal?.removeEventListener('abort', cancel);
+            stream.cancel();
+        }
+    }
+    mapQueryResponse(response) {
+        switch (response.response) {
+            case 'event':
+                return { type: 'event', event: this.mapEvent(response.event) };
+            case 'latest':
+                return { type: 'latest', event: response.latest.event ? this.mapEvent(response.latest.event) : undefined };
+            case 'context_position':
+                return { type: 'contextPosition', position: positionFromGrpc(response.context_position) };
+            case 'row':
+                return { type: 'row', data: JSON.parse(response.row.data), cursor: response.row.cursor };
+            case 'total': {
+                const { total, by, count, sum } = response.total;
+                return { type: 'total', total, by, count: Number(count), sum };
+            }
+        }
+        return undefined;
+    }
+    /** Judge the events already in a boundary by a proposed rule. Saves nothing. */
+    async dryRunRule(request, options = {}) {
+        const response = await this.tryDefinition('dryRunRule', request, options);
+        return {
+            evaluated: Number(response.evaluated),
+            rejected: Number(response.rejected),
+            violations: (response.violations || []).map((violation) => ({
+                position: positionFromGrpc(violation.position), reason: violation.reason
+            })),
+            unseenFields: response.unseen_fields || [],
+            missingIndexes: this.mapMissingIndexes(response.missing_indexes)
+        };
+    }
+    /** Build a proposed view from the whole log and return its first rows. Saves nothing. */
+    async previewView(request, options = {}) {
+        const response = await this.tryDefinition('previewView', request, options);
+        return {
+            rows: (response.rows || []).map((row) => JSON.parse(row)),
+            count: Number(response.count),
+            failure: response.failure || '',
+            missingIndexes: this.mapMissingIndexes(response.missing_indexes),
+            definitions: this.mapObservation(response.definitions)
+        };
+    }
+    /** Return the first requests that a proposed reaction would save now. Saves nothing. */
+    async previewReaction(request, options = {}) {
+        const response = await this.tryDefinition('previewReaction', request, options);
+        return {
+            requests: (response.requests || []).map((item) => ({
+                row: JSON.parse(item.row),
+                eventType: item.event_type,
+                data: item.data ? JSON.parse(item.data) : undefined,
+                problem: item.problem || ''
+            })),
+            due: Number(response.due),
+            later: Number(response.later),
+            definitions: this.mapObservation(response.definitions)
+        };
+    }
+    async tryDefinition(method, request, options) {
+        this.requireRequest(request);
+        if (!request.definition) {
+            throw new Error('Definition is required');
+        }
+        const { signal } = options;
+        signal?.throwIfAborted();
+        let cancel = () => { };
+        try {
+            return await new Promise((resolve, reject) => {
+                const call = this.client[method]({
+                    boundary: request.boundary, definition: JSON.stringify(request.definition), limit: request.limit || 0
+                }, this.grpcOptions(options), (error, response) => error ? reject(error) : resolve(response));
+                cancel = () => call.cancel();
+                signal?.addEventListener('abort', cancel, { once: true });
+            });
+        }
+        catch (error) {
+            throw this.requestError(method, error, request.boundary, signal);
+        }
+        finally {
+            signal?.removeEventListener('abort', cancel);
+        }
+    }
+    requireRequest(request) {
+        if (this.disposed) {
+            throw new Error('Client has been disposed');
+        }
+        if (!request?.boundary) {
+            throw new Error('Boundary is required');
+        }
+    }
+    grpcOptions(options) {
+        return options.timeoutMs === undefined ? {} : { deadline: Date.now() + options.timeoutMs };
+    }
+    requestError(operation, error, boundary, signal) {
+        if (signal?.aborted) {
+            return signal.reason;
+        }
+        this.logger.error(`Failed to ${operation}:`, error);
+        const enhancedError = new Error(`Failed to ${operation}: ${error.message}`);
+        enhancedError.originalError = error;
+        enhancedError.boundary = boundary;
+        return enhancedError;
+    }
+    mapObservation(observation) {
+        return observation ? { query: observation.query, position: positionFromGrpc(observation.position) } : undefined;
+    }
+    mapMissingIndexes(indexes) {
+        return (indexes || []).map(index => this.mapIndexFields(index.fields));
+    }
+    mapIndexFields(fields) {
+        return (fields || []).map(field => ({ jsonKey: field.json_key, valueType: field.value_type }));
+    }
+    /**
      * Close the client connection and clean up resources
      */
     close() {
@@ -833,10 +1006,7 @@ class EventStoreClient {
     mapIndexDefinition(index) {
         return {
             name: index.name,
-            fields: (index.fields || []).map((field) => ({
-                jsonKey: field.json_key,
-                valueType: field.value_type
-            })),
+            fields: this.mapIndexFields(index.fields),
             conditions: (index.conditions || []).map((condition) => ({
                 key: condition.key,
                 operator: condition.operator,
