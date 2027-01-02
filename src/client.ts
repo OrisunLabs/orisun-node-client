@@ -515,33 +515,28 @@ export class EventStoreClient {
             this.logger.info('EventStoreClient initialized');
         }
 
-        // Perform mandatory health check immediately after connection
-        // Use setImmediate to perform health check after constructor completes
-        setImmediate(async () => {
-            // Skip health check if client has been disposed
-            if (this.disposed) {
-                return;
-            }
+        // Check the connection once the constructor has returned. This only logs:
+        // nobody could catch an error here, so it would end the process. A server
+        // that stays unreachable fails the calls that need it.
+        if (process.env.NODE_ENV !== 'test') {
+            setImmediate(() => this.logConnection());
+        }
+    }
 
-            // Skip health check during testing
-            if (process.env.NODE_ENV === 'test') {
-                this.logger.info('Skipping health check during testing');
-                return;
-            }
-
-            try {
-                const isHealthy = await this.healthCheck();
-                if (!isHealthy) {
-                    const error = new Error('EventStore connection health check failed');
-                    this.logger.error('Initial health check failed:', error);
-                    throw error;
-                }
-                this.logger.info('Initial health check passed - connection established');
-            } catch (error) {
-                this.logger.error('Initial health check error:', error);
-                throw error;
-            }
-        });
+    private async logConnection(): Promise<void> {
+        if (this.disposed) {
+            return;
+        }
+        const healthy = await this.healthCheck();
+        // Closing the client also fails the check.
+        if (this.disposed) {
+            return;
+        }
+        if (healthy) {
+            this.logger.info('Initial health check passed - connection established');
+        } else {
+            this.logger.error('Initial health check failed');
+        }
     }
 
     private mapEvent(event: any): Event {

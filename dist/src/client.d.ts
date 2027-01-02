@@ -342,6 +342,7 @@ export declare class EventStoreClient {
     private logger;
     private disposed;
     constructor(options?: EventStoreClientOptions);
+    private logConnection;
     private mapEvent;
     private validateSaveRequest;
     private grpcEvents;

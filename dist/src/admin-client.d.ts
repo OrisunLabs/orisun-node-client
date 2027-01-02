@@ -98,6 +98,7 @@ export declare class AdminClient {
     private logger;
     private disposed;
     constructor(options?: AdminClientOptions);
+    private logConnection;
     /**
      * Get event count for a boundary
      */
